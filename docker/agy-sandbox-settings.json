@@ -1,0 +1,35 @@
+{
+  "agentMode": "auto",
+  "enableTerminalSandbox": true,
+  "toolPermission": "proceed-in-sandbox",
+  "allowNonWorkspaceAccess": false,
+  "permissions": {
+    "allow": [
+      "command(git status)",
+      "command(git diff)",
+      "command(git log)",
+      "command(node --check)",
+      "command(python3 -m unittest)",
+      "command(npm test)"
+    ],
+    "deny": [
+      "command(git push)",
+      "command(git merge)",
+      "command(git checkout main)",
+      "command(git switch main)",
+      "command(git commit)",
+      "command(git -C)",
+      "command(docker)",
+      "command(cd)",
+      "command(ls)",
+      "command(cat)",
+      "command(head)",
+      "command(tail)",
+      "command(find)",
+      "command(grep)",
+      "command(rg)",
+      "command(regex:\\.\\.)",
+      "command(regex:(^|[[:space:]])(~|/Users/|/etc/|/var/|/private/))"
+    ]
+  }
+}

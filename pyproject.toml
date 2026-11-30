@@ -1,0 +1,13 @@
+[project]
+name = "agent-control"
+version = "0.3.0"
+description = "Safe local Git worktree and sandbox controller for coding-agent workflows"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+agc = "agent_control.cli:main"
+agc-shell = "agent_control.cli:shell_main"
+agent-control = "agent_control.cli:main"

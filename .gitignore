@@ -1,0 +1,11 @@
+.agent-control/
+__pycache__/
+*.py[cod]
+.idea/
+.DS_Store
+.env
+.env.*
+!.env.example
+*.log
+.coverage
+htmlcov/
