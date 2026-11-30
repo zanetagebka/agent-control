@@ -466,6 +466,31 @@ class Controller:
                         names.append(path_part)
         return {"status": status_short, "stat": stat, "names": names}
 
+    @staticmethod
+    def _review_snapshot(worktree: str, base_commit: str | None) -> dict[str, Any]:
+        """Capture the task diff without modifying its worktree."""
+        return {
+            "baseCommit": base_commit,
+            "status": run_git(worktree, ["status", "--short"]),
+            "stat": run_git(worktree, ["diff", "--no-ext-diff", "--stat", base_commit]) if base_commit else "",
+            "diff": run_git(worktree, ["diff", "--no-ext-diff", "--binary", base_commit]) if base_commit else "",
+        }
+
+    @staticmethod
+    def _commit_worktree_if_dirty(task: dict[str, Any], worktree: str) -> bool:
+        """Commit all task-worktree changes and report whether a commit was created."""
+        run_git(worktree, ["add", "--all"])
+        staged = subprocess.run(
+            ["git", "-C", worktree, "diff", "--cached", "--quiet"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+        )
+        if staged.returncode == 0:
+            return False
+        run_git(worktree, ["commit", "-m", f"Task {task['id']}: {task['description']}"])
+        return True
+
     def active_task(self, task_id: str | None = None) -> dict[str, Any]:
         state = self.load()
         if task_id:
@@ -528,6 +553,18 @@ class Controller:
         self.log(task, f"{message}\n{output}")
         return {"task": task, "port": port, "output": output}
 
+    def _maybe_start_preview(
+        self,
+        task: dict[str, Any],
+        *,
+        port: int,
+        enabled: bool,
+    ) -> dict[str, Any] | None:
+        worktree = task.get("worktree")
+        if enabled and worktree and self._has_configured_preview(worktree):
+            return self.preview(task["id"], port=port)
+        return None
+
     def quick_do(
         self,
         instruction: str,
@@ -544,9 +581,7 @@ class Controller:
         if exit_code != 0:
             raise RuntimeError(f"Agent {selected_agent} exited with code {exit_code}.")
         reviewed = self.review(running["id"])
-        preview_info = None
-        if start_preview and self._has_configured_preview(reviewed["worktree"]):
-            preview_info = self.preview(running["id"], port=port)
+        preview_info = self._maybe_start_preview(reviewed, port=port, enabled=start_preview)
         return {"task": self.get(running["id"]), "preview": preview_info}
 
     def _reuse_clean_or_start_task(self, description: str, *, agent: str | None = None) -> dict[str, Any]:
@@ -601,9 +636,7 @@ class Controller:
         if exit_code != 0:
             raise RuntimeError(f"Agent {selected_agent} exited with code {exit_code}.")
         reviewed = self.review(tid)
-        preview_info = None
-        if start_preview and self._has_configured_preview(reviewed["worktree"]):
-            preview_info = self.preview(tid, port=port)
+        preview_info = self._maybe_start_preview(reviewed, port=port, enabled=start_preview)
         return {"task": self.get(tid), "preview": preview_info}
 
     def sync_task(
@@ -640,15 +673,7 @@ class Controller:
         if new_main == old_base:
             return {"task": task, "alreadyUpToDate": True, "usedAgent": False, "preview": None}
 
-        run_git(worktree, ["add", "--all"])
-        staged = subprocess.run(
-            ["git", "-C", worktree, "diff", "--cached", "--quiet"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
-        )
-        if staged.returncode != 0:
-            run_git(worktree, ["commit", "-m", f"Task {tid}: {task['description']}"])
+        self._commit_worktree_if_dirty(task, worktree)
 
         rebase_proc = subprocess.run(
             ["git", "-C", worktree, "rebase", "main"],
@@ -666,9 +691,7 @@ class Controller:
             task["events"].append({"at": task["updatedAt"], "type": "rebased", "message": msg})
             self.save(state)
             self.log(task, msg)
-            preview_info = None
-            if start_preview and self._has_configured_preview(worktree):
-                preview_info = self.preview(tid, port=port)
+            preview_info = self._maybe_start_preview(task, port=port, enabled=start_preview)
             return {"task": self.get(tid), "alreadyUpToDate": False, "usedAgent": False, "preview": preview_info}
 
         subprocess.run(
@@ -711,9 +734,7 @@ class Controller:
         if exit_code != 0:
             raise RuntimeError(f"Agent {selected_agent} exited with code {exit_code} while resolving rebase.")
         reviewed = self.review(tid)
-        preview_info = None
-        if start_preview and self._has_configured_preview(reviewed["worktree"]):
-            preview_info = self.preview(tid, port=port)
+        preview_info = self._maybe_start_preview(reviewed, port=port, enabled=start_preview)
         return {"task": self.get(tid), "alreadyUpToDate": False, "usedAgent": True, "preview": preview_info}
 
     def quick_ok(self, task_id: str | None = None) -> dict[str, Any]:
@@ -935,12 +956,7 @@ class Controller:
         base_commit = task.get("baseCommit")
         if not worktree or not base_commit:
             raise RuntimeError("Run a task before reviewing it.")
-        review = {
-            "baseCommit": base_commit,
-            "status": run_git(worktree, ["status", "--short"]),
-            "stat": run_git(worktree, ["diff", "--no-ext-diff", "--stat", base_commit]),
-            "diff": run_git(worktree, ["diff", "--no-ext-diff", "--binary", base_commit]),
-        }
+        review = self._review_snapshot(worktree, base_commit)
         task["review"] = review
         task["updatedAt"] = utc_now()
         task["events"].append(
@@ -995,16 +1011,8 @@ class Controller:
             )
         if run_git(repository, ["status", "--porcelain"]).strip():
             raise RuntimeError("Refusing to merge into a dirty main worktree.")
-        run_git(worktree, ["add", "--all"])
-        staged = subprocess.run(
-            ["git", "-C", worktree, "diff", "--cached", "--quiet"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
-        )
-        if staged.returncode != 0:
-            run_git(worktree, ["commit", "-m", f"Task {task['id']}: {task['description']}"])
-        elif run_git(worktree, ["rev-parse", "HEAD"]) == base_commit:
+        committed = self._commit_worktree_if_dirty(task, worktree)
+        if not committed and run_git(worktree, ["rev-parse", "HEAD"]) == base_commit:
             raise RuntimeError("Refusing to merge: the task has no changes to commit.")
         task["commit"] = run_git(worktree, ["rev-parse", "HEAD"])
         run_git(repository, ["merge", "--ff-only", branch])
@@ -1032,12 +1040,7 @@ class Controller:
         base_commit = task.get("baseCommit")
         if wt_str and Path(wt_str).is_dir() and not task.get("review"):
             try:
-                task["review"] = {
-                    "baseCommit": base_commit,
-                    "status": run_git(wt_str, ["status", "--short"]),
-                    "stat": run_git(wt_str, ["diff", "--no-ext-diff", "--stat", base_commit]) if base_commit else "",
-                    "diff": run_git(wt_str, ["diff", "--no-ext-diff", "--binary", base_commit]) if base_commit else "",
-                }
+                task["review"] = self._review_snapshot(wt_str, base_commit)
             except RuntimeError:
                 pass
 
