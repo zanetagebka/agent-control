@@ -10,6 +10,28 @@ from pathlib import Path
 from typing import Any, TextIO
 
 SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+READ_TOOLS = frozenset({"read_file", "view_file"})
+WRITE_TOOLS = frozenset(
+    {
+        "edit_file",
+        "write_file",
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "sed_file",
+    }
+)
+SEARCH_TOOLS = frozenset({"list_dir", "find_by_name", "grep_search"})
+
+
+def _write(stream: TextIO, text: str) -> None:
+    stream.write(text)
+    stream.flush()
+
+
+def _set_terminal_title(stream: TextIO, is_tty: bool, title: str) -> None:
+    if is_tty:
+        _write(stream, f"\033]0;{title}\007")
 
 
 def _rel_path(worktree: Path, raw: Any) -> str:
@@ -37,21 +59,14 @@ def format_tool_step(worktree: Path, step_update: dict[str, Any]) -> str | None:
     params = info.get("parameters") if isinstance(info, dict) else None
     params = params if isinstance(params, dict) else {}
 
-    if tool_name in {"read_file", "view_file"}:
+    if tool_name in READ_TOOLS:
         return f"🔎 Reading {_rel_path(worktree, params.get('Path') or params.get('path'))}"
-    if tool_name in {
-        "edit_file",
-        "write_file",
-        "write_to_file",
-        "replace_file_content",
-        "multi_replace_file_content",
-        "sed_file",
-    }:
+    if tool_name in WRITE_TOOLS:
         return f"✏️  Editing {_rel_path(worktree, params.get('Path') or params.get('path'))}"
     if tool_name == "run_command":
         cmd = params.get("CommandLine") or params.get("command") or ""
         return f"⚙️  Command: {_shorten(cmd)}"
-    if tool_name in {"list_dir", "find_by_name", "grep_search"}:
+    if tool_name in SEARCH_TOOLS:
         return "🔎 Searching files in the worktree"
     if tool_name == "update_steps":
         steps = params.get("steps")
@@ -77,6 +92,22 @@ def inject_stream_json_flag(command: list[str]) -> list[str]:
     return [*command, "--output-format", "stream-json"]
 
 
+def _render_result(stream: TextIO, payload: dict[str, Any]) -> bool:
+    """Render a final agent result and return whether it represents a failure."""
+    result = payload.get("result") or {}
+    status = result.get("status", "SUCCESS")
+    duration = result.get("duration_seconds")
+    duration_text = f" ({duration:.1f}s)" if isinstance(duration, (int, float)) else ""
+    if status == "SUCCESS":
+        _write(stream, f"✓ Agent finished{duration_text}\n")
+        response_text = str(result.get("response") or "").strip()
+        if response_text:
+            _write(stream, f"\n{response_text}\n\n")
+        return False
+    _write(stream, f"✗ Agent error ({status}): {result.get('error') or status}\n")
+    return True
+
+
 def run_streaming_agy(
     command: list[str],
     worktree: str | Path,
@@ -88,10 +119,8 @@ def run_streaming_agy(
     wt_path = Path(worktree).resolve()
     full_cmd = inject_stream_json_flag(command)
 
-    if is_tty:
-        stream.write("\033]0;⏳ agc: agent working…\007")
-    stream.write("⏳ Antigravity is working in the sandbox…\n")
-    stream.flush()
+    _set_terminal_title(stream, is_tty, "⏳ agc: agent working…")
+    _write(stream, "⏳ Antigravity is working in the sandbox…\n")
 
     proc = subprocess.Popen(
         ["sh", *full_cmd],
@@ -136,8 +165,7 @@ def run_streaming_agy(
                     elapsed = int(time.monotonic() - started)
                     frame = SPINNER_FRAMES[tick % len(SPINNER_FRAMES)]
                     tick += 1
-                    stream.write(f"\r   {frame} thinking / working… ({elapsed}s)")
-                    stream.flush()
+                    _write(stream, f"\r   {frame} thinking / working… ({elapsed}s)")
                 continue
 
             if line is None:
@@ -150,16 +178,14 @@ def run_streaming_agy(
 
             if tag == "err":
                 _clear_spinner()
-                stream.write(f"  ! {stripped}\n")
-                stream.flush()
+                _write(stream, f"  ! {stripped}\n")
                 continue
 
             try:
                 payload = json.loads(stripped)
             except json.JSONDecodeError:
                 _clear_spinner()
-                stream.write(f"{stripped}\n")
-                stream.flush()
+                _write(stream, f"{stripped}\n")
                 continue
 
             event_type = payload.get("event")
@@ -167,36 +193,19 @@ def run_streaming_agy(
                 step_msg = format_tool_step(wt_path, payload.get("step_update") or {})
                 if step_msg and step_msg != last_step_line:
                     _clear_spinner()
-                    stream.write(f"  {step_msg}\n")
-                    stream.flush()
+                    _write(stream, f"  {step_msg}\n")
                     last_step_line = step_msg
             elif event_type == "result":
                 _clear_spinner()
-                res = payload.get("result") or {}
-                status = res.get("status", "SUCCESS")
-                duration = res.get("duration_seconds")
-                dur_txt = f" ({duration:.1f}s)" if isinstance(duration, (int, float)) else ""
-                if status == "SUCCESS":
-                    stream.write(f"✓ Agent finished{dur_txt}\n")
-                    response_text = str(res.get("response") or "").strip()
-                    if response_text:
-                        stream.write(f"\n{response_text}\n\n")
-                else:
-                    result_failed = True
-                    err_msg = res.get("error") or status
-                    stream.write(f"✗ Agent error ({status}): {err_msg}\n")
-                stream.flush()
+                result_failed = _render_result(stream, payload)
     except KeyboardInterrupt:
         proc.terminate()
         _clear_spinner()
-        stream.write("✗ Interrupted by user (Ctrl+C).\n")
-        stream.flush()
+        _write(stream, "✗ Interrupted by user (Ctrl+C).\n")
         raise
     finally:
         _clear_spinner()
-        if is_tty:
-            stream.write("\033]0;✅ agc: gotowe\007")
-            stream.flush()
+        _set_terminal_title(stream, is_tty, "✅ agc: done")
 
     rc = proc.wait()
     if result_failed and rc == 0:
