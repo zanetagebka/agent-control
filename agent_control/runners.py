@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import shutil
 import subprocess
 from typing import Any, Callable
@@ -77,11 +79,23 @@ def default_agent_executor(agent: str, worktree: str, args: list[str] | None = N
     return {"exitCode": completed.returncode}
 
 
-def default_preview_executor(worktree: str, port: int = 4173, preview_dir: str = "dist") -> dict[str, Any]:
+def _preview_prefix(project_id: str | None) -> str:
+    if project_id is None:
+        return "agent-preview-task-"
+    if not re.fullmatch(r"p-[0-9a-f]{32}", project_id):
+        raise ValueError(f"Invalid project ID: {project_id}")
+    return f"agent-preview-{project_id}-task-"
+
+
+def default_preview_executor(
+    worktree: str, port: int = 4173, preview_dir: str = "dist", *, project_id: str | None = None
+) -> dict[str, Any]:
     print(f"⏳ Switching preview to port {port}…", flush=True)
     runner = project_root() / "docker" / "run-preview.sh"
+    env = {**os.environ, "AGENT_PREVIEW_PREFIX": _preview_prefix(project_id)}
     completed = subprocess.run(
         ["sh", str(runner), worktree, str(port), preview_dir],
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -98,14 +112,17 @@ def default_cleanup_executor(
     task_id: str | None,
     active_task_ids: set[str],
     stop_codex_proxy: bool,
+    *,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     docker_bin = shutil.which("docker")
     if not docker_bin:
         return {"removedContainers": []}
 
+    prefix = _preview_prefix(project_id)
     removed: list[str] = []
     listed = subprocess.run(
-        [docker_bin, "ps", "-a", "--filter", "name=^agent-preview-", "--format", "{{.Names}}"],
+        [docker_bin, "ps", "-a", "--filter", f"name=^/?{prefix}", "--format", "{{.Names}}"],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -114,10 +131,10 @@ def default_cleanup_executor(
     if listed.returncode == 0:
         for raw_name in listed.stdout.splitlines():
             name = raw_name.strip()
-            if not name:
+            if not name.startswith(prefix):
                 continue
-            owner = name.removeprefix("agent-preview-")
-            if (task_id and name == f"agent-preview-{task_id}") or owner not in active_task_ids:
+            owner = "task-" + name.removeprefix(prefix)
+            if owner == task_id or owner not in active_task_ids:
                 rm_proc = subprocess.run(
                     [docker_bin, "rm", "-f", name],
                     stdin=subprocess.DEVNULL,
@@ -128,7 +145,8 @@ def default_cleanup_executor(
                 if rm_proc.returncode == 0:
                     removed.append(name)
 
-    if stop_codex_proxy:
+    # Registered projects share the proxy; project cleanup must leave it running.
+    if stop_codex_proxy and project_id is None:
         proxy_check = subprocess.run(
             [docker_bin, "ps", "-a", "--filter", "name=^agent-control-openai-proxy$", "--format", "{{.Names}}"],
             stdin=subprocess.DEVNULL,

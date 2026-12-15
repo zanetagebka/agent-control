@@ -195,6 +195,9 @@ On first use, sign in to the isolated Docker session volume. When controlling th
 | --- | --- |
 | `agc help [cmd]` | Show general or subcommand help (no `--` needed on mobile keyboards). |
 | `agc setup [path] [--test CMD] [--preview-dir DIR]` | Attach a project and detect its test command and static preview directory. |
+| `agc repo PATH` | Register a local repository and make it the selected project. |
+| `agc projects` | List registered repositories and their IDs. `*` marks the selected project. |
+| `agc project PROJECT_ID` | Select a registered project by ID. |
 | `agc status` | Show attached repository, current active task, and recent tasks. |
 | `agc tasks` | List all tasks with status, agent, short description, and touched-file hints. |
 | `agc show [id]` | Inspect a task's description, follow-up notes, changed files, and event history (accepts `8` or `task-0008`). |
@@ -210,6 +213,8 @@ On first use, sign in to the isolated Docker session volume. When controlling th
 | `agc clean` | Sweep any leftover worktrees, branches, and Docker containers from previously finished tasks. |
 | `agc shell [--repo PATH] [--keep-open]` | Launch a locked REPL pinned to the attached repository (`cd` and raw shell commands disabled). |
 | `agc install` | Create/update the `~/.local/bin/agc` and `~/.local/bin/agc-shell` symlinks. |
+
+Task IDs are local to the selected project. Two projects may each have a `task-0001`. An open `agc shell` stays pinned to its project when another terminal switches the default project. Existing single-project state is registered in place on first use. To keep previews from two projects open at once, use different local ports, for example `agc preview --port 4174` for the second project.
 
 ### Low-Level Plumbing Commands (JSON Output)
 

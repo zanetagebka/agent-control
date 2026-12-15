@@ -45,6 +45,11 @@ def _worktrees_root(repository: Path) -> Path:
     return ensure_inside(_sandbox_root(repository), WORKTREES_DIR)
 
 
+def belongs_to_project(worktree: str, repository: str) -> bool:
+    root = Path(repository).resolve() / PROJECT_SANDBOX_DIR / WORKTREES_DIR
+    return Path(worktree).resolve().parent == root.resolve()
+
+
 def prepare_project_sandbox(repository: Path) -> None:
     _sandbox_root(repository)
     exclude_path = repository / ".git" / "info" / "exclude"

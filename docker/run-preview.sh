@@ -15,13 +15,31 @@ git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "Re
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 image=${AGENT_PREVIEW_IMAGE:-agent-control-sandbox:local}
 network=${AGENT_PREVIEW_NETWORK:-agent-control-preview-noegress}
-name="agent-preview-$(basename "$worktree")"
+prefix=${AGENT_PREVIEW_PREFIX:-agent-preview-task-}
+case "$prefix" in
+  agent-preview-task-) ;;
+  agent-preview-p-*-task-)
+    project=${prefix#agent-preview-p-}
+    project=${project%-task-}
+    case "$project" in *[!0-9a-f]*|'') exit 64 ;; esac
+    [ "${#project}" -eq 32 ] || exit 64
+    network="$network-p-$project"
+    ;;
+  *) exit 64 ;;
+esac
+task=$(basename "$worktree")
+case "$task" in *[!a-zA-Z0-9_-]*|'') exit 64 ;; esac
+case "$task" in
+  task-*) name="$prefix${task#task-}"; filter="^/?$prefix" ;;
+  *) [ "$prefix" = agent-preview-task- ] || exit 64
+     name="agent-preview-$task"; filter="^/?$name\$" ;;
+esac
 
 docker network inspect "$network" >/dev/null 2>&1 || \
   docker network create --driver bridge \
     --opt com.docker.network.bridge.enable_ip_masquerade=false \
     "$network" >/dev/null
-for existing in $(docker ps -aq --filter "name=^agent-preview-"); do
+for existing in $(docker ps -aq --filter "name=$filter"); do
   docker rm -f "$existing" >/dev/null 2>&1 || true
 done
 if ! run_err=$(docker run -d --name "$name" --init --network "$network" --dns 127.0.0.1 --read-only \

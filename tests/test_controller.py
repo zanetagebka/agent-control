@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from agent_control.cli import main as cli_main, run_locked_shell, shell_main, tokenize_shell_line
 from agent_control.controller import Controller
+from agent_control.projects import ProjectRegistry
 from agent_control.progress import format_tool_step, inject_stream_json_flag, run_streaming_agy
 
 
@@ -179,6 +180,67 @@ class ControllerTests(unittest.TestCase):
         self.assertCountEqual(results, ["merged", "Cannot accept and merge task-0001 while it is merged."])
         self.assertEqual(run_git(repo, ["rev-list", "--count", "main"]), "2")
         self.assertEqual(sum(event["type"] == "merged" for event in controller.get(task["id"])["events"]), 1)
+
+    def test_project_registry_preserves_legacy_tasks_and_isolates_matching_ids(self) -> None:
+        legacy, _, _ = self.make_fixture()
+        repo_a = self.make_repository()
+        repo_b = self.make_repository()
+        legacy.attach_repository(repo_a)
+        first = legacy.start_task("Legacy task in the first project")
+
+        registry = ProjectRegistry(legacy.root)
+        project_a = registry.current()
+        project_b = registry.attach(repo_b)
+        second = project_b.start_task("Task in the second project")
+
+        self.assertNotEqual(project_a.project_id, project_b.project_id)
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(project_a.root, legacy.root)
+        self.assertEqual(project_a.get(first["id"])["description"], first["description"])
+        self.assertEqual(project_b.get(second["id"])["description"], second["description"])
+        self.assertNotEqual(first["worktree"], second["worktree"])
+        self.assertTrue((project_a.root / "runs" / "task-0001.log").is_file())
+        self.assertTrue((project_b.root / "runs" / "task-0001.log").is_file())
+
+        project_a.execute_cleanup = lambda *_: {"removedContainers": []}
+        project_a.reject(first["id"])
+        self.assertFalse(Path(first["worktree"]).exists())
+        self.assertTrue(Path(second["worktree"]).is_dir())
+        self.assertEqual(project_b.get(second["id"])["status"], "sandbox_ready")
+        reopened = ProjectRegistry(legacy.root)
+        self.assertEqual(reopened.current().project_id, project_b.project_id)
+        self.assertEqual(reopened.attach(repo_a / ".", select=False).project_id, project_a.project_id)
+        self.assertEqual(reopened.current().project_id, project_b.project_id)
+        self.assertEqual(reopened.select(project_a.project_id).load()["repository"], str(repo_a))
+        with self.assertRaisesRegex(ValueError, "pinned"):
+            project_a.attach_repository(repo_b)
+
+    def test_cli_selects_projects_without_moving_tasks_between_repositories(self) -> None:
+        root = self.make_tempdir("project-cli-")
+        repo_a = self.make_repository()
+        repo_b = self.make_repository()
+
+        def agc(*args: str) -> str:
+            output = io.StringIO()
+            with patch.dict(os.environ, {"AGENT_CONTROL_HOME": str(root)}), redirect_stdout(output):
+                self.assertEqual(cli_main(list(args)), 0)
+            return output.getvalue()
+
+        agc("repo", str(repo_a))
+        first = json.loads(agc("new", "First project task"))
+        project_a = ProjectRegistry(root).current().project_id
+        agc("setup", str(repo_b))
+        second = json.loads(agc("new", "Second project task"))
+        self.assertEqual(first["id"], second["id"])
+        self.assertIn(f"{project_a} {repo_a}", agc("projects"))
+        self.assertEqual(json.loads(agc("list")), [second])
+        with patch("sys.stdin", io.StringIO("status\nexit\n")):
+            shell_output = agc("shell", "--repo", str(repo_a))
+        self.assertIn("First project task", shell_output)
+        self.assertNotIn("Second project task", shell_output)
+        self.assertEqual(json.loads(agc("list")), [second])
+        agc("project", project_a)
+        self.assertEqual(json.loads(agc("list")), [first])
 
     def test_keeps_failed_sandbox_command_out_of_approval(self) -> None:
         controller, _, _ = self.make_fixture(sandbox_exit=23)

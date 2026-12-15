@@ -7,7 +7,7 @@ import json
 import os
 import tempfile
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -19,22 +19,22 @@ STATE_LOCK_FILE = "state.lock"
 RUNS_DIR = "runs"
 
 
-class StateStore:
-    def __init__(self, root: str | Path) -> None:
+class JsonStore:
+    def __init__(
+        self, root: str | Path, filename: str, lockfile: str, initial_state: Callable[[], dict[str, Any]]
+    ) -> None:
         self.root = Path(root).resolve()
-        self.state_path = ensure_inside(self.root, STATE_FILE)
-        self.state_lock_path = ensure_inside(self.root, STATE_LOCK_FILE)
+        self.state_path = ensure_inside(self.root, filename)
+        self.state_lock_path = ensure_inside(self.root, lockfile)
+        self._initial_state = initial_state
         self._lock_context = threading.local()
 
     def init(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        ensure_inside(self.root, RUNS_DIR).mkdir(parents=True, exist_ok=True)
         if not self.state_path.exists():
             with self._lock():
                 if not self.state_path.exists():
-                    self.save(
-                        {"version": 4, "nextSequence": 1, "repository": None, "activeTaskId": None, "tasks": []}
-                    )
+                    self.save(self._initial_state())
 
     @contextmanager
     def _lock(self) -> Iterator[None]:
@@ -71,10 +71,22 @@ class StateStore:
 
     @contextmanager
     def locked(self) -> Iterator[None]:
-        """Keep a controller operation and its state writes under the same file lock."""
+        """Keep a read, its dependent operations, and any writes under the same lock."""
         self.init()
         with self._lock():
             yield
+
+
+class StateStore(JsonStore):
+    def __init__(self, root: str | Path) -> None:
+        super().__init__(
+            root, STATE_FILE, STATE_LOCK_FILE,
+            lambda: {"version": 4, "nextSequence": 1, "repository": None, "activeTaskId": None, "tasks": []},
+        )
+
+    def init(self) -> None:
+        ensure_inside(self.root, RUNS_DIR).mkdir(parents=True, exist_ok=True)
+        super().init()
 
     def append_log(self, task_id: str, line: str) -> None:
         log_path = ensure_inside(self.root, RUNS_DIR, f"{task_id}.log")

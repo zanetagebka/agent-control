@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shlex
 from datetime import datetime, timezone
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Callable
 
@@ -80,6 +80,8 @@ class Controller:
         self,
         root: str | Path,
         *,
+        project_id: str | None = None,
+        repository: str | None = None,
         execute_sandbox: SandboxExecutor = default_sandbox_executor,
         execute_agent: AgentExecutor = default_agent_executor,
         execute_preview: PreviewExecutor = default_preview_executor,
@@ -89,16 +91,27 @@ class Controller:
         self.root = self._state_store.root
         self.state_path = self._state_store.state_path
         self.state_lock_path = self._state_store.state_lock_path
+        self.project_id = project_id
+        self._repository = repository
         self.execute_sandbox = execute_sandbox
         self.execute_agent = execute_agent
-        self.execute_preview = execute_preview
-        self.execute_cleanup = execute_cleanup
+        self.execute_preview = (
+            partial(default_preview_executor, project_id=project_id)
+            if project_id and execute_preview is default_preview_executor else execute_preview
+        )
+        self.execute_cleanup = (
+            partial(default_cleanup_executor, project_id=project_id)
+            if project_id and execute_cleanup is default_cleanup_executor else execute_cleanup
+        )
 
     def init(self) -> None:
         self._state_store.init()
 
     def load(self) -> dict[str, Any]:
-        return self._state_store.load()
+        state = self._state_store.load()
+        if self._repository is not None and state.get("repository") != self._repository:
+            raise RuntimeError(f"Project {self.project_id} state does not match its registered repository.")
+        return state
 
     def save(self, state: dict[str, Any]) -> None:
         self._state_store.save(state)
@@ -611,6 +624,8 @@ class Controller:
         if not repository_path:
             raise ValueError("Repository path is required.")
         repository = run_git(Path(repository_path).resolve(), ["rev-parse", "--show-toplevel"])
+        if self._repository is not None and repository != self._repository:
+            raise ValueError(f"Project {self.project_id} is pinned to {self._repository}.")
         prepare_project_sandbox(Path(repository))
         if run_git(repository, ["status", "--porcelain"]).strip():
             raise RuntimeError("Repository must be clean before attaching it to the controller.")
