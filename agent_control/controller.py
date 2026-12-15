@@ -1,22 +1,41 @@
+"""Coordinate task transitions, Git worktrees, and runner results."""
+
 from __future__ import annotations
 
-import json
-import os
 import shlex
-import shutil
-import subprocess
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
 
-from .progress import run_streaming_agy
+from .project_config import default_check_command, detect_project_config
+from .runners import (
+    SUPPORTED_AGENTS,
+    AgentExecutor,
+    CleanupExecutor,
+    PreviewExecutor,
+    SandboxExecutor,
+    build_agent_invocation,
+    default_agent_executor,
+    default_cleanup_executor,
+    default_preview_executor,
+    default_sandbox_executor,
+    normalize_agent,
+)
+from .state_store import StateStore
+from .worktrees import (
+    commit_if_dirty,
+    create_task_worktree,
+    delete_task_branch,
+    merge_task_worktree,
+    prepare_project_sandbox,
+    rebase_onto_main,
+    remove_orphan_worktrees,
+    remove_task_worktree,
+    review_snapshot,
+    run_git,
+)
 
-STATE_FILE = "state.json"
-RUNS_DIR = "runs"
-PROJECT_SANDBOX_DIR = ".agent-sandbox"
-WORKTREES_DIR = "worktrees"
-MAX_OUTPUT_CHARS = 64_000
-SUPPORTED_AGENTS = ("agy", "codex")
 ACTIVE_STATUSES = (
     "queued",
     "planned",
@@ -30,11 +49,6 @@ AGENT_RESPONSE_LANGUAGE = (
     "Communicate in English only, including progress updates and the final summary, "
     "even when the task request is written in another language."
 )
-
-SandboxExecutor = Callable[[str, list[str]], dict[str, Any]]
-AgentExecutor = Callable[[str, str, list[str]], dict[str, Any]]
-PreviewExecutor = Callable[[str, int, str], dict[str, Any]]
-CleanupExecutor = Callable[[str | None, set[str], bool], dict[str, Any]]
 
 
 def utc_now() -> str:
@@ -52,175 +66,13 @@ def normalize_task_id(task_id: str) -> str:
     return raw
 
 
-def ensure_inside(base: Path, *segments: str) -> Path:
-    resolved_base = base.resolve()
-    target = resolved_base.joinpath(*segments).resolve()
-    if target != resolved_base and not target.is_relative_to(resolved_base):
-        raise ValueError("Refusing a path outside the controller directory.")
-    return target
+def _serialize_state(method: Callable[..., Any]) -> Callable[..., Any]:
+    @wraps(method)
+    def locked(controller: Controller, *args: Any, **kwargs: Any) -> Any:
+        with controller._state_store.locked():
+            return method(controller, *args, **kwargs)
 
-
-def normalize_agent(agent: str | None = None) -> str:
-    chosen = agent if agent is not None else "agy"
-    if chosen not in SUPPORTED_AGENTS:
-        allowed = ", ".join(SUPPORTED_AGENTS)
-        raise ValueError(f"Unsupported agent: {chosen}. Choose one of: {allowed}.")
-    return chosen
-
-
-def project_root() -> Path:
-    return Path(__file__).resolve().parent.parent
-
-
-def default_check_command(worktree: str | Path) -> list[str]:
-    wt = Path(worktree)
-    if (wt / "package.json").is_file():
-        return ["npm", "test"]
-    if (wt / "tests").is_dir() or (wt / "pyproject.toml").is_file():
-        return ["python3", "-m", "unittest"]
-    if (wt / "dist" / "index.html").is_file():
-        return [
-            "sh",
-            "-ceu",
-            "test -f dist/index.html && (! test -f dist/app.js || node --check dist/app.js)",
-        ]
-    return ["python3", "--version"]
-
-
-def build_agent_invocation(agent: str, worktree: str, args: list[str] | None = None) -> dict[str, Any]:
-    selected = normalize_agent(agent)
-    raw_args = list(args or [])
-    docker_dir = project_root() / "docker"
-    if selected == "agy":
-        runner = str(docker_dir / "run-agy.sh")
-        runner_args = raw_args[1:] if raw_args[:1] == ["agy"] else raw_args
-    else:
-        runner = str(docker_dir / "run-codex.sh")
-        runner_args = raw_args if raw_args[:1] == ["codex"] else ["codex", *raw_args]
-    return {
-        "agent": selected,
-        "worktree": worktree,
-        "runner": runner,
-        "args": runner_args,
-        "command": [runner, worktree, "--", *runner_args],
-    }
-
-
-def run_git(cwd: str | Path, args: list[str]) -> str:
-    completed = subprocess.run(
-        ["git", "-C", str(cwd), *args],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if completed.returncode != 0:
-        raise RuntimeError(f"Git command failed: git {' '.join(args)}\n{completed.stderr.strip()}")
-    return completed.stdout.strip()
-
-
-def default_sandbox_executor(worktree: str, command: list[str]) -> dict[str, Any]:
-    runner = project_root() / "docker" / "run-sandbox.sh"
-    completed = subprocess.run(
-        ["sh", str(runner), worktree, "--", *command],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
-    )
-    return {
-        "exitCode": completed.returncode,
-        "output": (completed.stdout or "")[:MAX_OUTPUT_CHARS],
-    }
-
-
-def default_agent_executor(agent: str, worktree: str, args: list[str] | None = None) -> dict[str, Any]:
-    raw_args = list(args or [])
-    invocation = build_agent_invocation(agent, worktree, raw_args)
-    is_headless_agy = agent == "agy" and any(
-        flag in raw_args or any(a.startswith(f"{flag}=") for a in raw_args)
-        for flag in ("-p", "--print", "--prompt")
-    )
-    if is_headless_agy:
-        return run_streaming_agy(invocation["command"], worktree)
-    if agent == "codex" and raw_args[:1] == ["exec"]:
-        print("⏳ Codex is working in an isolated container…", flush=True)
-    completed = subprocess.run(["sh", *invocation["command"]], check=False)
-    return {"exitCode": completed.returncode}
-
-
-def default_preview_executor(worktree: str, port: int = 4173, preview_dir: str = "dist") -> dict[str, Any]:
-    print(f"⏳ Switching preview to port {port}…", flush=True)
-    runner = project_root() / "docker" / "run-preview.sh"
-    completed = subprocess.run(
-        ["sh", str(runner), worktree, str(port), preview_dir],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
-    )
-    return {
-        "exitCode": completed.returncode,
-        "output": (completed.stdout or "").strip(),
-    }
-
-
-def default_cleanup_executor(
-    task_id: str | None,
-    active_task_ids: set[str],
-    stop_codex_proxy: bool,
-) -> dict[str, Any]:
-    docker_bin = shutil.which("docker")
-    if not docker_bin:
-        return {"removedContainers": []}
-
-    removed: list[str] = []
-    listed = subprocess.run(
-        [docker_bin, "ps", "-a", "--filter", "name=^agent-preview-", "--format", "{{.Names}}"],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if listed.returncode == 0:
-        for raw_name in listed.stdout.splitlines():
-            name = raw_name.strip()
-            if not name:
-                continue
-            owner = name.removeprefix("agent-preview-")
-            if (task_id and name == f"agent-preview-{task_id}") or owner not in active_task_ids:
-                rm_proc = subprocess.run(
-                    [docker_bin, "rm", "-f", name],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                if rm_proc.returncode == 0:
-                    removed.append(name)
-
-    if stop_codex_proxy:
-        proxy_check = subprocess.run(
-            [docker_bin, "ps", "-a", "--filter", "name=^agent-control-openai-proxy$", "--format", "{{.Names}}"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proxy_check.returncode == 0 and "agent-control-openai-proxy" in proxy_check.stdout.splitlines():
-            rm_proxy = subprocess.run(
-                [docker_bin, "rm", "-f", "agent-control-openai-proxy"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if rm_proxy.returncode == 0:
-                removed.append("agent-control-openai-proxy")
-
-    return {"removedContainers": removed}
+    return locked
 
 
 class Controller:
@@ -233,27 +85,25 @@ class Controller:
         execute_preview: PreviewExecutor = default_preview_executor,
         execute_cleanup: CleanupExecutor = default_cleanup_executor,
     ) -> None:
-        self.root = Path(root).resolve()
-        self.state_path = ensure_inside(self.root, STATE_FILE)
+        self._state_store = StateStore(root)
+        self.root = self._state_store.root
+        self.state_path = self._state_store.state_path
+        self.state_lock_path = self._state_store.state_lock_path
         self.execute_sandbox = execute_sandbox
         self.execute_agent = execute_agent
         self.execute_preview = execute_preview
         self.execute_cleanup = execute_cleanup
 
     def init(self) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
-        ensure_inside(self.root, RUNS_DIR).mkdir(parents=True, exist_ok=True)
-        if not self.state_path.exists():
-            self.save(
-                {"version": 4, "nextSequence": 1, "repository": None, "activeTaskId": None, "tasks": []}
-            )
+        self._state_store.init()
 
     def load(self) -> dict[str, Any]:
-        self.init()
-        return json.loads(self.state_path.read_text(encoding="utf-8"))
+        return self._state_store.load()
 
     def save(self, state: dict[str, Any]) -> None:
-        self.state_path.write_text(f"{json.dumps(state, indent=2, ensure_ascii=False)}\n", encoding="utf-8")
+        self._state_store.save(state)
+
+    detect_project_config = staticmethod(detect_project_config)
 
     def get(self, task_id: str) -> dict[str, Any]:
         state = self.load()
@@ -262,41 +112,7 @@ class Controller:
     def list(self) -> list[dict[str, Any]]:
         return self.load()["tasks"]
 
-    @staticmethod
-    def detect_project_config(repository: str | Path) -> dict[str, Any]:
-        repo = Path(repository).resolve()
-        config: dict[str, Any] = {
-            "projectType": "unknown",
-            "testCommand": None,
-            "previewDirectory": None,
-            "notes": [],
-        }
-        package_json = repo / "package.json"
-        if package_json.is_file():
-            config["projectType"] = "node"
-            try:
-                scripts = json.loads(package_json.read_text(encoding="utf-8")).get("scripts", {})
-            except (OSError, json.JSONDecodeError):
-                scripts = {}
-            if isinstance(scripts, dict) and "test" in scripts:
-                config["testCommand"] = ["npm", "test"]
-            else:
-                config["notes"].append("No npm test script was detected; choose a test command manually.")
-        elif (repo / "pyproject.toml").is_file() or (repo / "tests").is_dir():
-            config.update({"projectType": "python", "testCommand": ["python3", "-m", "unittest"]})
-        elif (repo / "Cargo.toml").is_file():
-            config.update({"projectType": "rust", "testCommand": ["cargo", "test"]})
-        elif (repo / "go.mod").is_file():
-            config.update({"projectType": "go", "testCommand": ["go", "test", "./..."]})
-
-        for candidate in ("dist", "build", "out", "public"):
-            if (repo / candidate / "index.html").is_file():
-                config["previewDirectory"] = candidate
-                break
-        if config["previewDirectory"] is None:
-            config["notes"].append("No static preview directory was detected; preview is disabled until configured.")
-        return config
-
+    @_serialize_state
     def setup_project(
         self,
         repository_path: str | Path | None = None,
@@ -346,6 +162,7 @@ class Controller:
                     return item
         return next((t for t in reversed(tasks) if t["status"] in ACTIVE_STATUSES), None)
 
+    @_serialize_state
     def switch_task(self, task_id: str) -> dict[str, Any]:
         state = self.load()
         task = self._find_task(state, task_id)
@@ -466,31 +283,6 @@ class Controller:
                         names.append(path_part)
         return {"status": status_short, "stat": stat, "names": names}
 
-    @staticmethod
-    def _review_snapshot(worktree: str, base_commit: str | None) -> dict[str, Any]:
-        """Capture the task diff without modifying its worktree."""
-        return {
-            "baseCommit": base_commit,
-            "status": run_git(worktree, ["status", "--short"]),
-            "stat": run_git(worktree, ["diff", "--no-ext-diff", "--stat", base_commit]) if base_commit else "",
-            "diff": run_git(worktree, ["diff", "--no-ext-diff", "--binary", base_commit]) if base_commit else "",
-        }
-
-    @staticmethod
-    def _commit_worktree_if_dirty(task: dict[str, Any], worktree: str) -> bool:
-        """Commit all task-worktree changes and report whether a commit was created."""
-        run_git(worktree, ["add", "--all"])
-        staged = subprocess.run(
-            ["git", "-C", worktree, "diff", "--cached", "--quiet"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
-        )
-        if staged.returncode == 0:
-            return False
-        run_git(worktree, ["commit", "-m", f"Task {task['id']}: {task['description']}"])
-        return True
-
     def active_task(self, task_id: str | None = None) -> dict[str, Any]:
         state = self.load()
         if task_id:
@@ -520,6 +312,7 @@ class Controller:
             return self.resume(tid)
         return task
 
+    @_serialize_state
     def preview(self, task_id: str | None = None, *, port: int = 4173) -> dict[str, Any]:
         state = self.load()
         if task_id:
@@ -584,6 +377,7 @@ class Controller:
         preview_info = self._maybe_start_preview(reviewed, port=port, enabled=start_preview)
         return {"task": self.get(running["id"]), "preview": preview_info}
 
+    @_serialize_state
     def _reuse_clean_or_start_task(self, description: str, *, agent: str | None = None) -> dict[str, Any]:
         state = self.load()
         current = self._current_active_task(state)
@@ -648,6 +442,35 @@ class Controller:
         port: int = 4173,
         start_preview: bool = True,
     ) -> dict[str, Any]:
+        task, already_up_to_date, patch = self._sync_worktree(task_id, resolve_with_agent)
+        tid = task["id"]
+        if already_up_to_date:
+            return {"task": task, "alreadyUpToDate": True, "usedAgent": False, "preview": None}
+        if patch is None:
+            preview_info = self._maybe_start_preview(task, port=port, enabled=start_preview)
+            return {"task": self.get(tid), "alreadyUpToDate": False, "usedAgent": False, "preview": preview_info}
+
+        selected_agent = normalize_agent(agent or task.get("agent"))
+        resolve_prompt = (
+            f"Task description: {task['description']}\n\n"
+            "Main branch advanced while this task was open and automatic git rebase had conflicts. "
+            "This worktree has been reset to the latest main. Re-apply the task's changes cleanly on top of "
+            "the current files while preserving the newer features already on main.\n\n"
+            f"Original task diff to re-apply:\n```diff\n{patch[:32000]}\n```"
+        )
+        prompt_args = self._headless_prompt_args(selected_agent, resolve_prompt, resume_conversation=False)
+        launched = self.launch(tid, agent=selected_agent, args=prompt_args)
+        exit_code = int(launched["lastAgentRun"]["exitCode"])
+        if exit_code != 0:
+            raise RuntimeError(f"Agent {selected_agent} exited with code {exit_code} while resolving rebase.")
+        reviewed = self.review(tid)
+        preview_info = self._maybe_start_preview(reviewed, port=port, enabled=start_preview)
+        return {"task": self.get(tid), "alreadyUpToDate": False, "usedAgent": True, "preview": preview_info}
+
+    @_serialize_state
+    def _sync_worktree(
+        self, task_id: str | None, resolve_with_agent: bool
+    ) -> tuple[dict[str, Any], bool, str | None]:
         state = self.load()
         task = self._find_task(state, task_id) if task_id else self._current_active_task(state)
         if task is None:
@@ -671,18 +494,11 @@ class Controller:
 
         new_main = run_git(repository, ["rev-parse", "HEAD"])
         if new_main == old_base:
-            return {"task": task, "alreadyUpToDate": True, "usedAgent": False, "preview": None}
+            return task, True, None
 
-        self._commit_worktree_if_dirty(task, worktree)
+        commit_if_dirty(worktree, f"Task {task['id']}: {task['description']}")
 
-        rebase_proc = subprocess.run(
-            ["git", "-C", worktree, "rebase", "main"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if rebase_proc.returncode == 0:
+        if rebase_onto_main(worktree):
             task["baseCommit"] = new_main
             if task["status"] in {"awaiting_approval", "sandbox_failed", "changes_requested"}:
                 task["status"] = "sandbox_ready"
@@ -691,16 +507,8 @@ class Controller:
             task["events"].append({"at": task["updatedAt"], "type": "rebased", "message": msg})
             self.save(state)
             self.log(task, msg)
-            preview_info = self._maybe_start_preview(task, port=port, enabled=start_preview)
-            return {"task": self.get(tid), "alreadyUpToDate": False, "usedAgent": False, "preview": preview_info}
+            return task, False, None
 
-        subprocess.run(
-            ["git", "-C", worktree, "rebase", "--abort"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
-        )
-        self.save(state)
         if not resolve_with_agent:
             short_num = int(tid.removeprefix("task-")) if tid.startswith("task-") and tid[5:].isdigit() else tid
             raise RuntimeError(
@@ -719,23 +527,7 @@ class Controller:
         task["events"].append({"at": task["updatedAt"], "type": "rebase_conflict_reset", "message": reset_msg})
         self.save(state)
         self.log(task, reset_msg)
-
-        selected_agent = normalize_agent(agent or task.get("agent"))
-        resolve_prompt = (
-            f"Task description: {task['description']}\n\n"
-            "Main branch advanced while this task was open and automatic git rebase had conflicts. "
-            "This worktree has been reset to the latest main. Re-apply the task's changes cleanly on top of "
-            "the current files while preserving the newer features already on main.\n\n"
-            f"Original task diff to re-apply:\n```diff\n{patch[:32000]}\n```"
-        )
-        prompt_args = self._headless_prompt_args(selected_agent, resolve_prompt, resume_conversation=False)
-        launched = self.launch(tid, agent=selected_agent, args=prompt_args)
-        exit_code = int(launched["lastAgentRun"]["exitCode"])
-        if exit_code != 0:
-            raise RuntimeError(f"Agent {selected_agent} exited with code {exit_code} while resolving rebase.")
-        reviewed = self.review(tid)
-        preview_info = self._maybe_start_preview(reviewed, port=port, enabled=start_preview)
-        return {"task": self.get(tid), "alreadyUpToDate": False, "usedAgent": True, "preview": preview_info}
+        return task, False, patch
 
     def quick_ok(self, task_id: str | None = None) -> dict[str, Any]:
         task = self.active_task(task_id)
@@ -771,33 +563,35 @@ class Controller:
         if not description or not description.strip():
             raise ValueError("Task description is required.")
         selected_agent = normalize_agent(agent)
-        state = self.load()
-        task_id = format_task_id(state["nextSequence"])
-        state["nextSequence"] += 1
-        created_at = utc_now()
-        task: dict[str, Any] = {
-            "id": task_id,
-            "description": description.strip(),
-            "agent": selected_agent,
-            "status": "queued",
-            "createdAt": created_at,
-            "updatedAt": created_at,
-            "plan": None,
-            "simulatedTests": None,
-            "worktree": None,
-            "events": [
-                {
-                    "at": created_at,
-                    "type": "created",
-                    "message": f"Task added to the queue (agent: {selected_agent}).",
-                }
-            ],
-        }
-        state["tasks"].append(task)
-        self.save(state)
+        with self._state_store.locked():
+            state = self.load()
+            task_id = format_task_id(state["nextSequence"])
+            state["nextSequence"] += 1
+            created_at = utc_now()
+            task: dict[str, Any] = {
+                "id": task_id,
+                "description": description.strip(),
+                "agent": selected_agent,
+                "status": "queued",
+                "createdAt": created_at,
+                "updatedAt": created_at,
+                "plan": None,
+                "simulatedTests": None,
+                "worktree": None,
+                "events": [
+                    {
+                        "at": created_at,
+                        "type": "created",
+                        "message": f"Task added to the queue (agent: {selected_agent}).",
+                    }
+                ],
+            }
+            state["tasks"].append(task)
+            self.save(state)
         self.log(task, f"Task created (agent: {selected_agent}).")
         return task
 
+    @_serialize_state
     def set_agent(self, task_id: str, agent: str) -> dict[str, Any]:
         selected_agent = normalize_agent(agent)
         state = self.load()
@@ -812,11 +606,12 @@ class Controller:
         self.log(task, message)
         return task
 
+    @_serialize_state
     def attach_repository(self, repository_path: str | Path) -> str:
         if not repository_path:
             raise ValueError("Repository path is required.")
         repository = run_git(Path(repository_path).resolve(), ["rev-parse", "--show-toplevel"])
-        self._prepare_project_sandbox(Path(repository))
+        prepare_project_sandbox(Path(repository))
         if run_git(repository, ["status", "--porcelain"]).strip():
             raise RuntimeError("Repository must be clean before attaching it to the controller.")
         state = self.load()
@@ -841,18 +636,10 @@ class Controller:
             repository = state.get("repository")
             if not repository:
                 raise RuntimeError("Attach a clean Git repository before running a task.")
-            sandbox_root = self._project_sandbox_root(Path(repository))
-            worktrees_root = ensure_inside(sandbox_root, WORKTREES_DIR)
-            worktree = ensure_inside(worktrees_root, task["id"])
-            branch = f"agent/{task['id']}"
-            run_git(repository, ["worktree", "add", "-b", branch, str(worktree), "HEAD"])
-            canonical_worktree = worktree.resolve()
-            worktree_root = Path(run_git(canonical_worktree, ["rev-parse", "--show-toplevel"])).resolve()
-            if worktree_root != canonical_worktree or not canonical_worktree.is_relative_to(worktrees_root):
-                raise RuntimeError("Git created a worktree outside the project sandbox.")
-            task["worktree"] = str(canonical_worktree)
+            worktree, branch, base_commit = create_task_worktree(repository, task["id"])
+            task["worktree"] = worktree
             task["branch"] = branch
-            task["baseCommit"] = run_git(repository, ["rev-parse", "HEAD"])
+            task["baseCommit"] = base_commit
             task["sandbox"] = None
             state["activeTaskId"] = task["id"]
             return "Git worktree created on an isolated branch. No source files, commits, or merges were changed."
@@ -879,67 +666,76 @@ class Controller:
         agent: str | None = None,
         args: list[str] | None = None,
     ) -> dict[str, Any]:
-        state = self.load()
-        task = self._find_task(state, task_id)
+        task = self.get(task_id)
         if task["status"] != "sandbox_ready":
             raise RuntimeError(f"Cannot launch an agent while {task_id} is {task['status']}.")
-        selected_agent = normalize_agent(agent or task.get("agent"))
+        original_agent = task.get("agent")
+        selected_agent = normalize_agent(agent or original_agent)
+        worktree = task["worktree"]
         extra_args = list(args or [])
-        task["agent"] = selected_agent
         started_at = utc_now()
-        result = self.execute_agent(selected_agent, task["worktree"], extra_args)
-        completed_at = utc_now()
+        result = self.execute_agent(selected_agent, worktree, extra_args)
         exit_code = int(result.get("exitCode", 1))
-        task["lastAgentRun"] = {
-            "agent": selected_agent,
-            "args": extra_args,
-            "exitCode": exit_code,
-            "startedAt": started_at,
-            "completedAt": completed_at,
-        }
-        task["updatedAt"] = completed_at
         event_type = "agent_completed" if exit_code == 0 else "agent_failed"
         message = (
-            f"Agent {selected_agent} session finished in {task['worktree']}."
+            f"Agent {selected_agent} session finished in {worktree}."
             if exit_code == 0
             else f"Agent {selected_agent} session exited with code {exit_code}."
         )
-        task["events"].append({"at": completed_at, "type": event_type, "message": message})
-        self.save(state)
+        with self._state_store.locked():
+            state = self.load()
+            task = self._find_task(state, task_id)
+            completed_at = utc_now()
+            if task.get("agent") == original_agent:
+                task["agent"] = selected_agent
+            task["lastAgentRun"] = {
+                "agent": selected_agent,
+                "args": extra_args,
+                "exitCode": exit_code,
+                "startedAt": started_at,
+                "completedAt": completed_at,
+            }
+            task["updatedAt"] = completed_at
+            task["events"].append({"at": completed_at, "type": event_type, "message": message})
+            self.save(state)
         self.log(task, message)
         return task
 
     def sandbox(self, task_id: str, command: list[str]) -> dict[str, Any]:
         if not command:
             raise ValueError("A sandbox command is required.")
-        state = self.load()
-        task = self._find_task(state, task_id)
+        task = self.get(task_id)
         if task["status"] != "sandbox_ready":
             raise RuntimeError(f"Cannot run a sandbox command while {task_id} is {task['status']}.")
         started_at = utc_now()
-        result = self.execute_sandbox(task["worktree"], list(command))
-        completed_at = utc_now()
+        sandbox_command = list(command)
+        result = self.execute_sandbox(task["worktree"], sandbox_command)
         exit_code = int(result.get("exitCode", 1))
         output = str(result.get("output", ""))
-        task["sandbox"] = {
-            "command": list(command),
-            "exitCode": exit_code,
-            "output": output,
-            "startedAt": started_at,
-            "completedAt": completed_at,
-        }
-        task["status"] = "awaiting_approval" if exit_code == 0 else "sandbox_failed"
-        task["updatedAt"] = completed_at
-        cmd_str = " ".join(command)
+        cmd_str = " ".join(sandbox_command)
         message = (
             f"Sandbox command succeeded: {cmd_str}"
             if exit_code == 0
             else f"Sandbox command failed with exit code {exit_code}: {cmd_str}"
         )
-        task["events"].append({"at": completed_at, "type": task["status"], "message": message})
-        self.save(state)
-        self.log(task, f"{message}\n{output}")
-        return task
+
+        def record_result(current: dict[str, Any], _state: dict[str, Any]) -> str:
+            if any(current.get(key) != task.get(key) for key in ("worktree", "baseCommit")):
+                raise RuntimeError(f"The worktree changed while checks were running for {task_id}.")
+            current["sandbox"] = {
+                "command": sandbox_command,
+                "exitCode": exit_code,
+                "output": output,
+                "startedAt": started_at,
+                "completedAt": utc_now(),
+            }
+            return message
+
+        status = "awaiting_approval" if exit_code == 0 else "sandbox_failed"
+        checked = self._transition(task_id, {"sandbox_ready"}, status, record_result)
+        if output:
+            self.log(checked, output)
+        return checked
 
     def approve(self, task_id: str) -> dict[str, Any]:
         return self._transition(
@@ -949,6 +745,7 @@ class Controller:
             lambda _t, _s: "Accepted. In this prototype no Git commit or merge is performed.",
         )
 
+    @_serialize_state
     def review(self, task_id: str) -> dict[str, Any]:
         state = self.load()
         task = self._find_task(state, task_id)
@@ -956,7 +753,7 @@ class Controller:
         base_commit = task.get("baseCommit")
         if not worktree or not base_commit:
             raise RuntimeError("Run a task before reviewing it.")
-        review = self._review_snapshot(worktree, base_commit)
+        review = review_snapshot(worktree, base_commit)
         task["review"] = review
         task["updatedAt"] = utc_now()
         task["events"].append(
@@ -988,6 +785,7 @@ class Controller:
             lambda _t, _s: "Task reopened in the same isolated worktree; no files were reset.",
         )
 
+    @_serialize_state
     def accept_and_merge(self, task_id: str) -> dict[str, Any]:
         state = self.load()
         task = self._find_task(state, task_id)
@@ -1001,21 +799,9 @@ class Controller:
             raise RuntimeError(
                 "Task is missing the repository, worktree, branch, or base commit needed for merge."
             )
-        target_branch = run_git(repository, ["branch", "--show-current"])
-        if target_branch != "main":
-            raise RuntimeError(f"Refusing to merge: checked-out branch is {target_branch}, not main.")
-        current_main = run_git(repository, ["rev-parse", "HEAD"])
-        if current_main != base_commit:
-            raise RuntimeError(
-                "Refusing to merge: main changed after this task started. Rebase or start a new task."
-            )
-        if run_git(repository, ["status", "--porcelain"]).strip():
-            raise RuntimeError("Refusing to merge into a dirty main worktree.")
-        committed = self._commit_worktree_if_dirty(task, worktree)
-        if not committed and run_git(worktree, ["rev-parse", "HEAD"]) == base_commit:
-            raise RuntimeError("Refusing to merge: the task has no changes to commit.")
-        task["commit"] = run_git(worktree, ["rev-parse", "HEAD"])
-        run_git(repository, ["merge", "--ff-only", branch])
+        task["commit"] = merge_task_worktree(
+            repository, worktree, branch, base_commit, f"Task {task['id']}: {task['description']}"
+        )
         task["status"] = "merged"
         cleanup_info = self._cleanup_task_resources(state, task, force_branch_delete=False)
         task["cleanup"] = cleanup_info
@@ -1029,6 +815,7 @@ class Controller:
         self.log(task, message)
         return task
 
+    @_serialize_state
     def reject(self, task_id: str) -> dict[str, Any]:
         state = self.load()
         task = self._find_task(state, task_id)
@@ -1040,7 +827,7 @@ class Controller:
         base_commit = task.get("baseCommit")
         if wt_str and Path(wt_str).is_dir() and not task.get("review"):
             try:
-                task["review"] = self._review_snapshot(wt_str, base_commit)
+                task["review"] = review_snapshot(wt_str, base_commit)
             except RuntimeError:
                 pass
 
@@ -1054,6 +841,7 @@ class Controller:
         self.log(task, message)
         return task
 
+    @_serialize_state
     def cleanup_finished(self) -> dict[str, Any]:
         state = self.load()
         repository = state.get("repository")
@@ -1080,28 +868,8 @@ class Controller:
                     cleaned_branches.append(entry["id"])
 
         if repository and Path(repository).is_dir():
-            worktrees_root = ensure_inside(self._project_sandbox_root(Path(repository)), WORKTREES_DIR)
-            if worktrees_root.is_dir():
-                for child in sorted(worktrees_root.iterdir()):
-                    if child.is_dir() and child.name.startswith("task-") and child.name not in active_ids:
-                        if Path.cwd().resolve().is_relative_to(child.resolve()):
-                            os.chdir(repository)
-                        subprocess.run(
-                            ["git", "-C", repository, "worktree", "remove", "--force", str(child)],
-                            stdin=subprocess.DEVNULL,
-                            capture_output=True,
-                            check=False,
-                        )
-                        if child.exists():
-                            shutil.rmtree(child)
-                        if child.name not in cleaned_worktrees:
-                            cleaned_worktrees.append(child.name)
-                subprocess.run(
-                    ["git", "-C", repository, "worktree", "prune"],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    check=False,
-                )
+            orphan_ids = remove_orphan_worktrees(Path(repository), active_ids)
+            cleaned_worktrees.extend(tid for tid in orphan_ids if tid not in cleaned_worktrees)
 
         docker_res = self.execute_cleanup(None, active_ids, not has_active_codex)
         self.save(state)
@@ -1140,45 +908,10 @@ class Controller:
         if repository and Path(repository).is_dir():
             repo_path = Path(repository).resolve()
             if worktree:
-                worktrees_root = ensure_inside(self._project_sandbox_root(repo_path), WORKTREES_DIR)
-                wt_path = ensure_inside(worktrees_root, Path(worktree).name)
-                if Path.cwd().resolve().is_relative_to(wt_path):
-                    os.chdir(repo_path)
-                if wt_path.exists():
-                    subprocess.run(
-                        ["git", "-C", str(repo_path), "worktree", "remove", "--force", str(wt_path)],
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        check=False,
-                    )
-                    if wt_path.exists():
-                        shutil.rmtree(wt_path)
-                    worktree_removed = True
-                subprocess.run(
-                    ["git", "-C", str(repo_path), "worktree", "prune"],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    check=False,
-                )
-                task["cleanedWorktree"] = str(wt_path)
+                task["cleanedWorktree"], worktree_removed = remove_task_worktree(repo_path, worktree)
                 task["worktree"] = None
-
             if branch:
-                ref_check = subprocess.run(
-                    ["git", "-C", str(repo_path), "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    check=False,
-                )
-                if ref_check.returncode == 0:
-                    del_flag = "-D" if force_branch_delete else "-d"
-                    del_proc = subprocess.run(
-                        ["git", "-C", str(repo_path), "branch", del_flag, branch],
-                        stdin=subprocess.DEVNULL,
-                        capture_output=True,
-                        check=False,
-                    )
-                    branch_removed = del_proc.returncode == 0
+                branch_removed = delete_task_branch(repo_path, branch, force=force_branch_delete)
 
         return {
             "worktreeRemoved": worktree_removed,
@@ -1187,9 +920,7 @@ class Controller:
         }
 
     def log(self, task: dict[str, Any], message: str) -> None:
-        log_path = ensure_inside(self.root, RUNS_DIR, f"{task['id']}.log")
-        with log_path.open("a", encoding="utf-8") as handle:
-            handle.write(f"{utc_now()} {message}\n")
+        self._state_store.append_log(task["id"], f"{utc_now()} {message}")
 
     @staticmethod
     def agent_prompt(instruction: str) -> str:
@@ -1211,21 +942,6 @@ class Controller:
         # rejected by it.
         return ["exec", "--sandbox", "workspace-write", prompt]
 
-    def _project_sandbox_root(self, repository: Path) -> Path:
-        sandbox_root = repository / PROJECT_SANDBOX_DIR
-        (sandbox_root / WORKTREES_DIR).mkdir(parents=True, exist_ok=True)
-        return sandbox_root.resolve()
-
-    def _prepare_project_sandbox(self, repository: Path) -> None:
-        self._project_sandbox_root(repository)
-        exclude_path = repository / ".git" / "info" / "exclude"
-        ignored_entry = f"{PROJECT_SANDBOX_DIR}/"
-        contents = exclude_path.read_text(encoding="utf-8") if exclude_path.exists() else ""
-        if ignored_entry not in contents.splitlines():
-            prefix = "" if not contents or contents.endswith("\n") else "\n"
-            with exclude_path.open("a", encoding="utf-8") as handle:
-                handle.write(f"{prefix}{ignored_entry}\n")
-
     def _find_task(self, state: dict[str, Any], task_id: str) -> dict[str, Any]:
         normalized = normalize_task_id(task_id)
         for entry in state["tasks"]:
@@ -1233,6 +949,7 @@ class Controller:
                 return entry
         raise KeyError(f"Unknown task: {normalized}")
 
+    @_serialize_state
     def _transition(
         self,
         task_id: str,

@@ -9,7 +9,9 @@ from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any, TextIO
 
-from .controller import ACTIVE_STATUSES, SUPPORTED_AGENTS, Controller, project_root
+from .controller import ACTIVE_STATUSES, Controller
+from .paths import project_root
+from .runners import SUPPORTED_AGENTS
 
 SHELL_ALLOWED_COMMANDS = (
     "do",

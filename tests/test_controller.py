@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -118,6 +119,66 @@ class ControllerTests(unittest.TestCase):
         created = controller.create("Skip safety gates")
         with self.assertRaisesRegex(RuntimeError, "Cannot move"):
             controller.run(created["id"])
+
+    def test_launch_preserves_a_task_created_by_another_controller(self) -> None:
+        controller, _, _ = self.make_fixture()
+        controller.attach_repository(self.make_repository())
+        first = controller.start_task("First task", agent="codex")
+        other = Controller(controller.root)
+
+        def execute_agent(agent: str, worktree: str, args: list[str]) -> dict[str, int]:
+            second = other.create("Created while the agent is running")
+            self.assertEqual(second["id"], "task-0002")
+            return {"exitCode": 0}
+
+        controller.execute_agent = execute_agent
+        controller.launch(first["id"])
+
+        self.assertEqual(other.get(first["id"])["events"][-1]["type"], "agent_completed")
+        self.assertEqual(other.get("task-0002")["description"], "Created while the agent is running")
+        self.assertEqual(other.create("Third task")["id"], "task-0003")
+
+    def test_sandbox_preserves_changes_saved_by_another_controller(self) -> None:
+        controller, _, _ = self.make_fixture()
+        controller.attach_repository(self.make_repository())
+        first = controller.start_task("First task")
+        other = Controller(controller.root)
+
+        def execute_sandbox(worktree: str, command: list[str]) -> dict[str, object]:
+            other.set_agent(first["id"], "codex")
+            other.create("Created while checks are running")
+            return {"exitCode": 0, "output": "ok"}
+
+        controller.execute_sandbox = execute_sandbox
+        checked = controller.sandbox(first["id"], ["python3", "--version"])
+
+        self.assertEqual(checked["status"], "awaiting_approval")
+        self.assertEqual(checked["agent"], "codex")
+        self.assertEqual(checked["events"][-2]["type"], "agent_selected")
+        self.assertEqual(other.get("task-0002")["description"], "Created while checks are running")
+
+    def test_concurrent_controllers_only_merge_a_task_once(self) -> None:
+        controller, _, _ = self.make_fixture()
+        controller.execute_cleanup = lambda *_: {"removedContainers": []}
+        repo = self.make_repository()
+        controller.attach_repository(repo)
+        task = controller.start_task("Merge once")
+        (Path(task["worktree"]) / "README.md").write_text("# Updated\n", encoding="utf-8")
+        controller.sandbox(task["id"], ["python3", "--version"])
+        other = Controller(controller.root, execute_cleanup=controller.execute_cleanup)
+
+        def accept(client: Controller) -> str:
+            try:
+                return client.accept_and_merge(task["id"])["status"]
+            except RuntimeError as error:
+                return str(error)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(accept, (controller, other)))
+
+        self.assertCountEqual(results, ["merged", "Cannot accept and merge task-0001 while it is merged."])
+        self.assertEqual(run_git(repo, ["rev-list", "--count", "main"]), "2")
+        self.assertEqual(sum(event["type"] == "merged" for event in controller.get(task["id"])["events"]), 1)
 
     def test_keeps_failed_sandbox_command_out_of_approval(self) -> None:
         controller, _, _ = self.make_fixture(sandbox_exit=23)

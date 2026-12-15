@@ -1,0 +1,151 @@
+"""Git operations for a project's task worktrees.
+
+The caller selects the task, checks its state, and holds the controller lock
+around mutations that also update task state.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from .paths import ensure_inside
+
+PROJECT_SANDBOX_DIR = ".agent-sandbox"
+WORKTREES_DIR = "worktrees"
+
+
+def _git(cwd: str | Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def run_git(cwd: str | Path, args: list[str]) -> str:
+    completed = _git(cwd, args)
+    if completed.returncode != 0:
+        raise RuntimeError(f"Git command failed: git {' '.join(args)}\n{completed.stderr.strip()}")
+    return completed.stdout.strip()
+
+
+def _sandbox_root(repository: Path) -> Path:
+    sandbox = repository / PROJECT_SANDBOX_DIR
+    (sandbox / WORKTREES_DIR).mkdir(parents=True, exist_ok=True)
+    return sandbox.resolve()
+
+
+def _worktrees_root(repository: Path) -> Path:
+    return ensure_inside(_sandbox_root(repository), WORKTREES_DIR)
+
+
+def prepare_project_sandbox(repository: Path) -> None:
+    _sandbox_root(repository)
+    exclude_path = repository / ".git" / "info" / "exclude"
+    ignored_entry = f"{PROJECT_SANDBOX_DIR}/"
+    contents = exclude_path.read_text(encoding="utf-8") if exclude_path.exists() else ""
+    if ignored_entry not in contents.splitlines():
+        prefix = "" if not contents or contents.endswith("\n") else "\n"
+        with exclude_path.open("a", encoding="utf-8") as handle:
+            handle.write(f"{prefix}{ignored_entry}\n")
+
+
+def create_task_worktree(repository: str, task_id: str) -> tuple[str, str, str]:
+    """Return the canonical worktree path, task branch, and base commit."""
+    worktrees_root = _worktrees_root(Path(repository))
+    worktree = ensure_inside(worktrees_root, task_id)
+    branch = f"agent/{task_id}"
+    run_git(repository, ["worktree", "add", "-b", branch, str(worktree), "HEAD"])
+    canonical = worktree.resolve()
+    git_root = Path(run_git(canonical, ["rev-parse", "--show-toplevel"])).resolve()
+    if git_root != canonical or not canonical.is_relative_to(worktrees_root):
+        raise RuntimeError("Git created a worktree outside the project sandbox.")
+    return str(canonical), branch, run_git(repository, ["rev-parse", "HEAD"])
+
+
+def review_snapshot(worktree: str, base_commit: str | None) -> dict[str, Any]:
+    """Capture the task diff without modifying its worktree."""
+    return {
+        "baseCommit": base_commit,
+        "status": run_git(worktree, ["status", "--short"]),
+        "stat": run_git(worktree, ["diff", "--no-ext-diff", "--stat", base_commit]) if base_commit else "",
+        "diff": run_git(worktree, ["diff", "--no-ext-diff", "--binary", base_commit]) if base_commit else "",
+    }
+
+
+def commit_if_dirty(worktree: str, message: str) -> bool:
+    """Commit all task-worktree changes and report whether a commit was created."""
+    run_git(worktree, ["add", "--all"])
+    if _git(worktree, ["diff", "--cached", "--quiet"]).returncode == 0:
+        return False
+    run_git(worktree, ["commit", "-m", message])
+    return True
+
+
+def rebase_onto_main(worktree: str) -> bool:
+    if _git(worktree, ["rebase", "main"]).returncode == 0:
+        return True
+    _git(worktree, ["rebase", "--abort"])
+    return False
+
+
+def merge_task_worktree(
+    repository: str, worktree: str, branch: str, base_commit: str, commit_message: str
+) -> str:
+    """Fast-forward main from the reviewed base, returning the merged commit."""
+    target_branch = run_git(repository, ["branch", "--show-current"])
+    if target_branch != "main":
+        raise RuntimeError(f"Refusing to merge: checked-out branch is {target_branch}, not main.")
+    if run_git(repository, ["rev-parse", "HEAD"]) != base_commit:
+        raise RuntimeError("Refusing to merge: main changed after this task started. Rebase or start a new task.")
+    if run_git(repository, ["status", "--porcelain"]).strip():
+        raise RuntimeError("Refusing to merge into a dirty main worktree.")
+    committed = commit_if_dirty(worktree, commit_message)
+    commit = run_git(worktree, ["rev-parse", "HEAD"])
+    if not committed and commit == base_commit:
+        raise RuntimeError("Refusing to merge: the task has no changes to commit.")
+    run_git(repository, ["merge", "--ff-only", branch])
+    return commit
+
+
+def _remove_worktree(repository: Path, worktree: Path) -> bool:
+    if Path.cwd().resolve().is_relative_to(worktree.resolve()):
+        os.chdir(repository)
+    if not worktree.exists():
+        return False
+    _git(repository, ["worktree", "remove", "--force", str(worktree)])
+    if worktree.exists():
+        shutil.rmtree(worktree)
+    return True
+
+
+def remove_task_worktree(repository: Path, worktree: str) -> tuple[str, bool]:
+    path = ensure_inside(_worktrees_root(repository), Path(worktree).name)
+    removed = _remove_worktree(repository, path)
+    _git(repository, ["worktree", "prune"])
+    return str(path), removed
+
+
+def delete_task_branch(repository: Path, branch: str, *, force: bool) -> bool:
+    if _git(repository, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"]).returncode != 0:
+        return False
+    flag = "-D" if force else "-d"
+    return _git(repository, ["branch", flag, branch]).returncode == 0
+
+
+def remove_orphan_worktrees(repository: Path, active_ids: set[str]) -> list[str]:
+    worktrees_root = _worktrees_root(repository)
+    removed: list[str] = []
+    if worktrees_root.is_dir():
+        for child in sorted(worktrees_root.iterdir()):
+            if child.is_dir() and child.name.startswith("task-") and child.name not in active_ids:
+                _remove_worktree(repository, child)
+                removed.append(child.name)
+        _git(repository, ["worktree", "prune"])
+    return removed
