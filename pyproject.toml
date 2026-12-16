@@ -7,6 +7,9 @@ license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = []
 
+[project.optional-dependencies]
+postgres = ["psycopg>=3.1,<4"]
+
 [project.scripts]
 agc = "agent_control.cli:main"
 agc-shell = "agent_control.cli:shell_main"
