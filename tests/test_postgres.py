@@ -1,52 +1,111 @@
 import os
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from uuid import uuid4
 
 
 @unittest.skipUnless(os.environ.get("AGC_TEST_POSTGRES_DSN"), "Requires a PostgreSQL test database")
 class PostgresStoreTests(unittest.TestCase):
-    def test_settings_and_run_snapshots_persist_independently(self) -> None:
+    def setUp(self) -> None:
         import psycopg
         from psycopg import sql
         from psycopg.conninfo import make_conninfo
 
-        from agent_control.postgres import PermissionsVersionMismatch, PostgresStore
+        from agent_control.postgres import PostgresStore
 
         dsn = os.environ["AGC_TEST_POSTGRES_DSN"]
         schema_name = f"agc_test_{uuid4().hex}"
         schema = sql.Identifier(schema_name)
         with psycopg.connect(dsn) as connection:
             connection.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
-        try:
-            isolated_dsn = make_conninfo(dsn, options=f"-c search_path={schema_name}")
-            store = PostgresStore(isolated_dsn)
-            store.migrate()
-            store.register_agent("agent-a", "codex")
-            store.register_agent("agent-b", "codex")
-            store.update_permissions("agent-a", 1, {"worktree_write": True})
-            run_scope = {
-                "agent_id": "agent-a",
-                "project_id": "project-a",
-                "task_id": "task-0001",
-                "host_id": "mac-a",
-            }
-            store.create_run("run-before-change", **run_scope)
 
-            reopened = PostgresStore(isolated_dsn)
-            reopened.migrate()
-            self.assertEqual(reopened.update_permissions("agent-a", 2, {"worktree_write": False}), 3)
-            with self.assertRaises(PermissionsVersionMismatch):
-                store.update_permissions("agent-a", 2, {"worktree_write": True})
-            later_run = reopened.create_run("run-after-change", **run_scope)
-
-            self.assertEqual(reopened.get_agent("agent-b")["permissions"], {})
-            self.assertEqual(reopened.get_agent("agent-b")["permissions_version"], 1)
-            earlier_run = reopened.get_run("run-before-change")
-            self.assertEqual(earlier_run["permissions_version"], 2)
-            self.assertEqual(earlier_run["permissions_snapshot"], {"worktree_write": True})
-            self.assertEqual(earlier_run["host_id"], "mac-a")
-            self.assertEqual(later_run["permissions_version"], 3)
-            self.assertEqual(later_run["permissions_snapshot"], {"worktree_write": False})
-        finally:
+        def drop_schema() -> None:
             with psycopg.connect(dsn) as connection:
                 connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+        self.addCleanup(drop_schema)
+        self.isolated_dsn = make_conninfo(dsn, options=f"-c search_path={schema_name}")
+        self.store = PostgresStore(self.isolated_dsn)
+        self.store.migrate()
+        self.store.register_agent("agent-a", "codex")
+        self.store.register_agent("agent-b", "codex")
+
+    def test_settings_and_run_snapshots_persist_independently(self) -> None:
+        from agent_control.postgres import PermissionsVersionMismatch, PostgresStore
+
+        store = self.store
+        store.update_permissions("agent-a", 1, {"worktree_write": True})
+        run_scope = {
+            "agent_id": "agent-a",
+            "project_id": "project-a",
+            "task_id": "task-0001",
+            "host_id": "mac-a",
+        }
+        store.create_run("run-before-change", **run_scope)
+
+        reopened = PostgresStore(self.isolated_dsn)
+        reopened.migrate()
+        self.assertEqual(reopened.update_permissions("agent-a", 2, {"worktree_write": False}), 3)
+        with self.assertRaises(PermissionsVersionMismatch):
+            store.update_permissions("agent-a", 2, {"worktree_write": True})
+        later_run = reopened.create_run("run-after-change", **run_scope)
+
+        self.assertEqual(reopened.get_agent("agent-b")["permissions"], {})
+        self.assertEqual(reopened.get_agent("agent-b")["permissions_version"], 1)
+        earlier_run = reopened.get_run("run-before-change")
+        self.assertEqual(earlier_run["permissions_version"], 2)
+        self.assertEqual(earlier_run["permissions_snapshot"], {"worktree_write": True})
+        self.assertEqual(earlier_run["host_id"], "mac-a")
+        self.assertEqual(later_run["permissions_version"], 3)
+        self.assertEqual(later_run["permissions_snapshot"], {"worktree_write": False})
+
+    def test_enqueue_and_claim_are_safe_across_connections(self) -> None:
+        from agent_control.postgres import IdempotencyConflict, PostgresStore
+
+        enqueue_start = Barrier(2, timeout=5)
+        claim_start = Barrier(2, timeout=5)
+        request = {
+            "agent_id": "agent-a",
+            "project_id": "project-a",
+            "host_id": "mac-a",
+            "instruction": "Read the project README",
+            "request_scope": "owner:start:project-a",
+            "idempotency_key": "request-1",
+        }
+
+        def enqueue(index: int):
+            store = PostgresStore(self.isolated_dsn)
+            enqueue_start.wait()
+            return store.enqueue_run(f"run-{index}", task_id=f"task-{index}", **request)
+
+        def claim(worker_id: str):
+            store = PostgresStore(self.isolated_dsn)
+            claim_start.wait()
+            return store.claim_next_run("mac-a", worker_id)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(enqueue, (1, 2))
+            self.assertEqual(first["run_id"], second["run_id"])
+            self.assertEqual(first["task_id"], second["task_id"])
+            self.assertEqual(first["state"], "queued")
+            self.assertIsNone(self.store.claim_next_run("mac-b", "worker-other-host"))
+
+            changed = {**request, "instruction": "Read a different file"}
+            with self.assertRaises(IdempotencyConflict):
+                self.store.enqueue_run("run-conflict", task_id="task-conflict", **changed)
+
+            self.store.update_permissions("agent-a", 1, {"worktree_write": True})
+            claims = [row for row in pool.map(claim, ("worker-1", "worker-2")) if row is not None]
+
+        self.assertEqual(len(claims), 1)
+        claimed = claims[0]
+        self.assertEqual(claimed["run_id"], first["run_id"])
+        self.assertEqual(claimed["state"], "starting")
+        self.assertIn(claimed["claimed_by"], {"worker-1", "worker-2"})
+        self.assertEqual(claimed["permissions_version"], 1)
+        self.assertEqual(claimed["permissions_snapshot"], {})
+        self.assertIsNone(self.store.claim_next_run("mac-a", "worker-after-restart"))
+        replay = self.store.enqueue_run("run-retry", task_id="task-retry", **request)
+        self.assertEqual(replay["run_id"], first["run_id"])
+        self.assertEqual(replay["claimed_by"], claimed["claimed_by"])

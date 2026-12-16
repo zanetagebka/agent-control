@@ -14,3 +14,10 @@ postgres = ["psycopg>=3.1,<4"]
 agc = "agent_control.cli:main"
 agc-shell = "agent_control.cli:shell_main"
 agent-control = "agent_control.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["agent_control*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+agent_control = ["migrations/*.sql"]

@@ -1,6 +1,7 @@
 """Persistence for the API and worker, independent of the local Git controller."""
 
 from collections.abc import Mapping
+from importlib.resources import files
 
 import psycopg
 from psycopg.rows import dict_row
@@ -8,30 +9,17 @@ from psycopg.types.json import Jsonb
 
 
 _MIGRATIONS = (
-    (1, """
-        CREATE TABLE agents (
-            agent_id text PRIMARY KEY,
-            adapter text NOT NULL,
-            permissions_version bigint NOT NULL DEFAULT 1 CHECK (permissions_version > 0),
-            permissions jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(permissions) = 'object')
-        );
-
-        CREATE TABLE runs (
-            run_id text PRIMARY KEY,
-            project_id text NOT NULL,
-            task_id text NOT NULL,
-            host_id text NOT NULL,
-            agent_id text NOT NULL REFERENCES agents (agent_id),
-            permissions_version bigint NOT NULL CHECK (permissions_version > 0),
-            permissions_snapshot jsonb NOT NULL CHECK (jsonb_typeof(permissions_snapshot) = 'object'),
-            created_at timestamptz NOT NULL DEFAULT now()
-        );
-    """),
+    (1, "0001_agents_and_runs.sql"),
+    (2, "0002_run_queue.sql"),
 )
 
 
 class PermissionsVersionMismatch(Exception):
     """The settings changed since the caller last read them."""
+
+
+class IdempotencyConflict(Exception):
+    """The same request key was already used with a different intent."""
 
 
 class PostgresStore:
@@ -48,9 +36,10 @@ class PostgresStore:
                 )
             """)
             applied = {row[0] for row in connection.execute("SELECT version FROM agc_schema_migrations")}
-            for version, statements in _MIGRATIONS:
+            for version, filename in _MIGRATIONS:
                 if version not in applied:
-                    connection.execute(statements)
+                    migration = files("agent_control").joinpath("migrations", filename)
+                    connection.execute(migration.read_text(encoding="utf-8"))
                     connection.execute("INSERT INTO agc_schema_migrations VALUES (%s)", (version,))
 
     def register_agent(self, agent_id: str, adapter: str) -> None:
@@ -112,4 +101,77 @@ class PostgresStore:
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             return connection.execute(
                 "SELECT * FROM runs WHERE run_id = %s", (run_id,)
+            ).fetchone()
+
+    def enqueue_run(
+        self,
+        run_id: str,
+        *,
+        agent_id: str,
+        project_id: str,
+        task_id: str,
+        host_id: str,
+        instruction: str,
+        request_scope: str,
+        idempotency_key: str,
+    ):
+        """Store an instruction and its permission snapshot in one transaction.
+
+        The API supplies a scope for the authenticated user, operation and resource.
+        Identifiers allocated by the server can differ on a retry.
+        """
+        if not request_scope or not idempotency_key or not instruction.strip():
+            raise ValueError("Request scope, idempotency key and instruction are required")
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            stored = connection.execute(
+                """
+                INSERT INTO runs (
+                    run_id, project_id, task_id, host_id, agent_id,
+                    permissions_version, permissions_snapshot, state,
+                    instruction, request_scope, idempotency_key
+                )
+                SELECT %s, %s, %s, %s, agent_id, permissions_version, permissions,
+                       'queued', %s, %s, %s
+                FROM agents WHERE agent_id = %s FOR SHARE
+                ON CONFLICT (request_scope, idempotency_key) DO NOTHING
+                RETURNING *
+                """,
+                (run_id, project_id, task_id, host_id, instruction, request_scope, idempotency_key, agent_id),
+            ).fetchone()
+            if stored is not None:
+                return stored
+
+            # A separate statement can see the committed winner of a concurrent insert.
+            existing = connection.execute(
+                "SELECT * FROM runs WHERE request_scope = %s AND idempotency_key = %s",
+                (request_scope, idempotency_key),
+            ).fetchone()
+            if existing is None:
+                raise KeyError(agent_id)
+            if (existing["agent_id"], existing["project_id"], existing["instruction"]) != (
+                agent_id, project_id, instruction
+            ):
+                raise IdempotencyConflict(idempotency_key)
+            return existing
+
+    def claim_next_run(self, host_id: str, worker_id: str):
+        """Move one run on this host from queued to starting and record its owner."""
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            return connection.execute(
+                """
+                WITH next_run AS (
+                    SELECT run_id FROM runs
+                    WHERE host_id = %s AND state = 'queued'
+                    ORDER BY created_at, run_id
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE runs
+                SET state = 'starting', claimed_by = %s, claimed_at = statement_timestamp()
+                FROM next_run
+                WHERE runs.run_id = next_run.run_id
+                RETURNING runs.*
+                """,
+                (host_id, worker_id),
             ).fetchone()
