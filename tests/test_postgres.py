@@ -1,7 +1,7 @@
 import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier
+from threading import Barrier, Event
 from uuid import uuid4
 
 
@@ -62,6 +62,7 @@ class PostgresStoreTests(unittest.TestCase):
 
     def test_enqueue_and_claim_are_safe_across_connections(self) -> None:
         from agent_control.postgres import IdempotencyConflict, PostgresStore
+        from agent_control.postgres_events import PostgresEventStore
 
         enqueue_start = Barrier(2, timeout=5)
         claim_start = Barrier(2, timeout=5)
@@ -109,3 +110,37 @@ class PostgresStoreTests(unittest.TestCase):
         replay = self.store.enqueue_run("run-retry", task_id="task-retry", **request)
         self.assertEqual(replay["run_id"], first["run_id"])
         self.assertEqual(replay["claimed_by"], claimed["claimed_by"])
+        events = PostgresEventStore(self.isolated_dsn).read_after(0, project_id="project-a")
+        self.assertEqual([event["data"]["state"] for event in events], ["queued", "starting"])
+        self.assertTrue(all(event["run_id"] == first["run_id"] for event in events))
+
+    def test_event_cursor_cannot_skip_a_concurrent_uncommitted_event(self) -> None:
+        import psycopg
+
+        from agent_control.postgres_events import PostgresEventStore, append_event
+
+        events = PostgresEventStore(self.isolated_dsn)
+        writer_ready = Event()
+
+        def append_second() -> int:
+            with psycopg.connect(self.isolated_dsn) as connection:
+                writer_ready.set()
+                return append_event(connection, "agent.message", {"text": "Second"}, agent_id="agent-a")
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with psycopg.connect(self.isolated_dsn) as connection:
+                first_id = append_event(connection, "agent.message", {"text": "First"}, agent_id="agent-a")
+                second = pool.submit(append_second)
+                self.assertTrue(writer_ready.wait(timeout=5))
+                with self.assertRaises(TimeoutError):
+                    second.result(timeout=0.25)
+                self.assertEqual(events.read_after(0, agent_id="agent-a"), [])
+
+            second_id = second.result(timeout=5)
+
+        self.assertGreater(second_id, first_id)
+        first_page = events.read_after(0, agent_id="agent-a", limit=1)
+        self.assertEqual([event["event_id"] for event in first_page], [first_id])
+        resumed = events.read_after(first_page[0]["event_id"], agent_id="agent-a")
+        self.assertEqual([event["event_id"] for event in resumed], [second_id])
+        self.assertEqual(events.read_after(0, agent_id="agent-b"), [])

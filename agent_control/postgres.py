@@ -7,10 +7,13 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
+from .postgres_events import append_event
+
 
 _MIGRATIONS = (
     (1, "0001_agents_and_runs.sql"),
     (2, "0002_run_queue.sql"),
+    (3, "0003_events.sql"),
 )
 
 
@@ -72,6 +75,7 @@ class PostgresStore:
                 (Jsonb(dict(changes)), agent_id, expected_version),
             ).fetchone()
             if row is not None:
+                append_event(connection, "permissions.changed", {"permissions_version": row[0]}, agent_id=agent_id)
                 return row[0]
             if connection.execute(
                 "SELECT 1 FROM agents WHERE agent_id = %s", (agent_id,)
@@ -140,6 +144,7 @@ class PostgresStore:
                 (run_id, project_id, task_id, host_id, instruction, request_scope, idempotency_key, agent_id),
             ).fetchone()
             if stored is not None:
+                self._record_run_state(connection, stored)
                 return stored
 
             # A separate statement can see the committed winner of a concurrent insert.
@@ -158,7 +163,7 @@ class PostgresStore:
     def claim_next_run(self, host_id: str, worker_id: str):
         """Move one run on this host from queued to starting and record its owner."""
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
-            return connection.execute(
+            claimed = connection.execute(
                 """
                 WITH next_run AS (
                     SELECT run_id FROM runs
@@ -175,3 +180,18 @@ class PostgresStore:
                 """,
                 (host_id, worker_id),
             ).fetchone()
+            if claimed is not None:
+                self._record_run_state(connection, claimed)
+            return claimed
+
+    @staticmethod
+    def _record_run_state(connection, run) -> None:
+        append_event(
+            connection,
+            "run.state_changed",
+            {"state": run["state"]},
+            project_id=run["project_id"],
+            agent_id=run["agent_id"],
+            task_id=run["task_id"],
+            run_id=run["run_id"],
+        )
