@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -33,18 +33,18 @@ def _error_response(status: int, code: str, message: str, *, headers=None) -> JS
     )
 
 
-def _task_view(project_id: str, task: dict) -> dict:
+def _task_view(project_id: str, task: dict, run_id: str | None) -> dict:
     return {
         "task_id": f"{project_id}:{task['id']}",
         "project_id": project_id,
         "description": task["description"],
         "status": task["status"],
-        "run_id": None,
+        "run_id": run_id,
         "updated_at": task["updatedAt"],
     }
 
 
-def create_app(root: str | Path, *, origin: str, access_code: str) -> FastAPI:
+def create_app(root: str | Path, *, origin: str, access_code: str, postgres_dsn: str | None = None) -> FastAPI:
     parsed = urlsplit(origin)
     if (
         parsed.scheme != "https"
@@ -58,6 +58,19 @@ def create_app(root: str | Path, *, origin: str, access_code: str) -> FastAPI:
     registry = ProjectRegistry(root)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[parsed.hostname], www_redirect=False)
+    runs = events = None
+    if postgres_dsn:
+        from psycopg import OperationalError
+
+        from .postgres_events import PostgresEventStore
+        from .postgres_runs import PostgresRunStore
+
+        runs = PostgresRunStore(postgres_dsn)
+        events = PostgresEventStore(postgres_dsn)
+
+        @app.exception_handler(OperationalError)
+        async def storage_unavailable(_request: Request, _error: OperationalError):
+            return _error_response(503, "database_unavailable", "PostgreSQL is unavailable")
 
     @app.middleware("http")
     async def prevent_caching(request: Request, call_next):
@@ -122,16 +135,19 @@ def create_app(root: str | Path, *, origin: str, access_code: str) -> FastAPI:
             for project in entries
         ]}
 
-    @protected.get("/projects/{project_id}/tasks")
-    def tasks(project_id: str, status: str | None = None):
+    def get_project(project_id: str):
         try:
-            project = registry.get(project_id)
+            return registry.get(project_id)
         except KeyError:
             raise _failure(404, "project_not_found", "Project not found") from None
+
+    @protected.get("/projects/{project_id}/tasks")
+    def tasks(project_id: str, status: str | None = None):
+        project = get_project(project_id)
+        selected = [task for task in project.list() if status is None or task["status"] == status]
+        current_runs = runs.latest_task_runs(project_id, [task["id"] for task in selected]) if runs else {}
         return {"tasks": [
-            _task_view(project_id, task)
-            for task in project.list()
-            if status is None or task["status"] == status
+            _task_view(project_id, task, current_runs.get(task["id"])) for task in selected
         ]}
 
     @protected.get("/tasks/{task_id}")
@@ -145,7 +161,49 @@ def create_app(root: str | Path, *, origin: str, access_code: str) -> FastAPI:
             raise _failure(404, "task_not_found", "Task not found") from None
         if task["id"] != local_id:
             raise _failure(404, "task_not_found", "Task not found")
-        return _task_view(project_id, task)
+        current_runs = runs.latest_task_runs(project_id, [local_id]) if runs else {}
+        return _task_view(project_id, task, current_runs.get(local_id))
+
+    @protected.get("/runs/{run_id}")
+    def run_details(run_id: str):
+        if runs is None:
+            raise _failure(503, "database_unavailable", "PostgreSQL is unavailable")
+        run = runs.get_run(run_id)
+        if run is None or run["state"] is None:
+            raise _failure(404, "run_not_found", "Run not found")
+        project_id, task_id = run["project_id"], run["task_id"]
+        try:
+            task = registry.get(project_id).get(task_id)
+        except (KeyError, ValueError):
+            raise _failure(404, "run_not_found", "Run not found") from None
+        if task["id"] != task_id:
+            raise _failure(404, "run_not_found", "Run not found")
+        return {
+            "run_id": run_id,
+            "project_id": project_id,
+            "task_id": f"{project_id}:{task_id}",
+            "agent_id": run["agent_id"],
+            "state": run["state"],
+            "is_current": runs.latest_task_runs(project_id, [task_id]).get(task_id) == run_id,
+        }
+
+    @protected.get("/projects/{project_id}/events")
+    def project_events(
+        project_id: str,
+        after: int = Query(default=0, ge=0, le=2**63 - 1),
+        limit: int = Query(default=100, ge=1, le=500),
+    ):
+        get_project(project_id)
+        if events is None:
+            raise _failure(503, "database_unavailable", "PostgreSQL is unavailable")
+        page = events.read_after(after, project_id=project_id, limit=limit)
+        return {
+            "events": [
+                {**event, "task_id": f"{project_id}:{event['task_id']}" if event["task_id"] is not None else None}
+                for event in page
+            ],
+            "next_event_id": page[-1]["event_id"] if page else after,
+        }
 
     api.include_router(protected)
     app.include_router(api)
@@ -155,11 +213,18 @@ def create_app(root: str | Path, *, origin: str, access_code: str) -> FastAPI:
 def main() -> None:
     import uvicorn
 
+    from .postgres import PostgresStore
+
+    dsn = os.environ.get("AGC_POSTGRES_DSN")
+    if not dsn:
+        raise SystemExit("Set AGC_POSTGRES_DSN to the Agent Control PostgreSQL database.")
     app = create_app(
         controller_home(),
         origin=os.environ.get("AGC_WEB_ORIGIN", ""),
         access_code=os.environ.get("AGC_WEB_ACCESS_CODE", ""),
+        postgres_dsn=dsn,
     )
+    PostgresStore(dsn).migrate()
     uvicorn.run(app, host="127.0.0.1", port=8765, proxy_headers=False)
 
 

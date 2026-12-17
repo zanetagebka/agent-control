@@ -1,9 +1,11 @@
+import os
 import subprocess
 import unittest
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from uuid import uuid4
 
 from agent_control.projects import ProjectRegistry
 from agent_control.web_sessions import OwnerSessions, SESSION_COOKIE, SESSION_SECONDS
@@ -40,16 +42,18 @@ class WebReadApiTests(unittest.TestCase):
         directory = TemporaryDirectory(prefix="agc-web-")
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        state = root / "state"
-        registry = ProjectRegistry(state)
+        self.state = root / "state"
+        registry = ProjectRegistry(self.state)
+        self.project_ids = {}
         for name in ("project-a", "project-b"):
             repository = root / name
             subprocess.run(["git", "init", "-q", "-b", "main", str(repository)], check=True)
             controller = registry.attach(repository)
             task = controller.create(f"Task for {name}")
             self.assertEqual(task["id"], "task-0001")
+            self.project_ids[name] = controller.project_id
 
-        client = TestClient(create_app(state, origin=ORIGIN, access_code=ACCESS_CODE), base_url=ORIGIN)
+        client = TestClient(create_app(self.state, origin=ORIGIN, access_code=ACCESS_CODE), base_url=ORIGIN)
         self.addCleanup(client.close)
         self.client = client
 
@@ -93,3 +97,69 @@ class WebReadApiTests(unittest.TestCase):
         self.assertEqual(self.client.delete(path).status_code, 403)
         self.assertEqual(self.client.delete(path, headers=headers).status_code, 204)
         self.assertEqual(self.client.get(path).status_code, 401)
+
+    @unittest.skipUnless(os.environ.get("AGC_TEST_POSTGRES_DSN"), "Requires a PostgreSQL test database")
+    def test_reads_runs_and_resumes_events_within_a_project(self) -> None:
+        import psycopg
+        from fastapi.testclient import TestClient
+        from psycopg import sql
+        from psycopg.conninfo import make_conninfo
+
+        from agent_control.postgres import PostgresStore
+        from agent_control.web import create_app
+
+        dsn = os.environ["AGC_TEST_POSTGRES_DSN"]
+        schema_name = f"agc_web_test_{uuid4().hex}"
+        schema = sql.Identifier(schema_name)
+        with psycopg.connect(dsn) as connection:
+            connection.execute(sql.SQL("CREATE SCHEMA {}").format(schema))
+
+        def drop_schema() -> None:
+            with psycopg.connect(dsn) as connection:
+                connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(schema))
+
+        self.addCleanup(drop_schema)
+        isolated_dsn = make_conninfo(dsn, options=f"-c search_path={schema_name}")
+        store = PostgresStore(isolated_dsn)
+        store.migrate()
+        store.register_agent("agent-a", "codex")
+        project_a, project_b = (self.project_ids[name] for name in ("project-a", "project-b"))
+        for project_id, run_id in ((project_a, "run-a1"), (project_b, "run-b1"), (project_a, "run-a2")):
+            store.enqueue_run(
+                run_id, agent_id="agent-a", project_id=project_id, task_id="task-0001",
+                host_id="secret-host-id", instruction="private instruction", request_scope=project_id,
+                idempotency_key=run_id,
+            )
+
+        app = create_app(self.state, origin=ORIGIN, access_code=ACCESS_CODE, postgres_dsn=isolated_dsn)
+        client = TestClient(app, base_url=ORIGIN)
+        self.addCleanup(client.close)
+        events_path = f"/api/v1/projects/{project_a}/events"
+        self.assertEqual(client.get(events_path).status_code, 401)
+        self.assertEqual(client.get("/api/v1/runs/run-a2").status_code, 401)
+        login = client.post("/api/v1/session", json={"access_code": ACCESS_CODE}, headers={"Origin": ORIGIN})
+        self.assertEqual(login.status_code, 200)
+
+        for project_id, run_id in ((project_a, "run-a2"), (project_b, "run-b1")):
+            tasks = client.get(f"/api/v1/projects/{project_id}/tasks").json()["tasks"]
+            self.assertEqual([task["run_id"] for task in tasks], [run_id])
+            self.assertEqual(client.get(f"/api/v1/tasks/{tasks[0]['task_id']}").json(), tasks[0])
+
+        latest = client.get("/api/v1/runs/run-a2").json()
+        self.assertTrue(latest["is_current"])
+        self.assertEqual(latest["task_id"], f"{project_a}:task-0001")
+        self.assertNotIn("host_id", latest)
+        self.assertNotIn("instruction", latest)
+        self.assertFalse(client.get("/api/v1/runs/run-a1").json()["is_current"])
+
+        first = client.get(events_path, params={"limit": 1}).json()
+        second = client.get(events_path, params={"after": first["next_event_id"]}).json()
+        self.assertEqual(
+            [event["run_id"] for event in first["events"] + second["events"]],
+            ["run-a1", "run-a2"],
+        )
+        self.assertGreater(second["next_event_id"], first["next_event_id"])
+        empty = client.get(events_path, params={"after": second["next_event_id"]}).json()
+        self.assertEqual(empty, {"events": [], "next_event_id": second["next_event_id"]})
+        self.assertEqual(client.get(events_path, params={"after": -1}).status_code, 422)
+        self.assertEqual(client.get("/api/v1/projects/unknown/events").status_code, 404)

@@ -6,8 +6,8 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from .postgres import IdempotencyConflict
 from .postgres_events import append_event
+from .postgres_runs import IdempotencyConflict
 
 
 class DecisionStale(Exception):

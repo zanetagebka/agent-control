@@ -9,7 +9,7 @@ dependencies = []
 
 [project.optional-dependencies]
 postgres = ["psycopg>=3.1,<4"]
-web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
+web = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "psycopg>=3.1,<4"]
 web-test = ["fastapi>=0.115,<1", "httpx>=0.27,<1"]
 
 [project.scripts]
