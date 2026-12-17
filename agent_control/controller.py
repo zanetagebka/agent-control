@@ -24,6 +24,7 @@ from .runners import (
 )
 from .state_store import StateStore
 from .worktrees import (
+    belongs_to_project,
     commit_if_dirty,
     create_task_worktree,
     delete_task_branch,
@@ -667,12 +668,21 @@ class Controller:
         *,
         agent: str | None = None,
         args: list[str] | None = None,
+        run: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        task = self.get(task_id)
+        state = self.load()
+        task = self._find_task(state, task_id)
         if not task.get("worktree"):
             raise RuntimeError(f"Run {task_id} first to create its isolated worktree.")
+        if run is not None and (
+            self.project_id is None
+            or run.get("project_id") != self.project_id
+            or run.get("task_id") != task["id"]
+            or not belongs_to_project(task["worktree"], state["repository"])
+        ):
+            raise ValueError("The run does not belong to this project's task worktree")
         selected_agent = normalize_agent(agent or task.get("agent"))
-        return build_agent_invocation(selected_agent, task["worktree"], args or [])
+        return build_agent_invocation(selected_agent, task["worktree"], args or [], run=run)
 
     def launch(
         self,

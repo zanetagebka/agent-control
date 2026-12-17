@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -29,7 +31,9 @@ def normalize_agent(agent: str | None = None) -> str:
     return chosen
 
 
-def build_agent_invocation(agent: str, worktree: str, args: list[str] | None = None) -> dict[str, Any]:
+def build_agent_invocation(
+    agent: str, worktree: str, args: list[str] | None = None, *, run: dict[str, Any] | None = None
+) -> dict[str, Any]:
     selected = normalize_agent(agent)
     raw_args = list(args or [])
     docker_dir = project_root() / "docker"
@@ -39,12 +43,27 @@ def build_agent_invocation(agent: str, worktree: str, args: list[str] | None = N
     else:
         runner = str(docker_dir / "run-codex.sh")
         runner_args = raw_args if raw_args[:1] == ["codex"] else ["codex", *raw_args]
+    isolation_args = []
+    if run is not None:
+        if selected != "codex":
+            raise ValueError("Isolated runs currently require Codex")
+        identity = [run.get(key) for key in ("project_id", "agent_id", "task_id", "run_id")]
+        if any(not isinstance(value, str) or not value for value in identity):
+            raise ValueError("An isolated run requires project, agent, task and run IDs")
+        permissions = run.get("permissions_snapshot")
+        if not isinstance(permissions, dict):
+            raise ValueError("An isolated run requires a saved permissions snapshot")
+        write_access = permissions.get("worktree_write", False)
+        if type(write_access) is not bool:
+            raise ValueError("worktree_write must be a boolean")
+        scope = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        isolation_args = ["--run-scope", scope, "--worktree-access", "rw" if write_access else "ro"]
     return {
         "agent": selected,
         "worktree": worktree,
         "runner": runner,
         "args": runner_args,
-        "command": [runner, worktree, "--", *runner_args],
+        "command": [runner, worktree, *isolation_args, "--", *runner_args],
     }
 
 

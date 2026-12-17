@@ -49,6 +49,10 @@ docker build -t agent-control-openai-proxy:local -f docker/codex/proxy.Dockerfil
 
 The first interactive `./docker/run-codex.sh /absolute/path/to/worktree -- codex login` will use the named session volume and start the official ChatGPT sign-in. Do this only after reviewing the setup. These scripts neither use nor store an API key.
 
+For managed runs, the controller builds the runner arguments from the saved permission snapshot. Each run uses its own Codex session volume, and each container launch creates a temporary internal network and model proxy. A read-only worktree stays read-only at the mount, while the Codex session volume stays writable. The managed volume starts empty, so authentication must be established separately for that volume.
+
+With the Codex and proxy images built, run `AGC_TEST_DOCKER=1 python3 -m unittest tests.test_codex_isolation -v` to verify the two worktree mounts and separate session volumes on Docker. The test uses temporary worktrees and needs no Codex login.
+
 ## Prepared Antigravity (`agy`) runner
 
 `run-agy.sh` runs Google's Antigravity CLI (`agy`) inside an isolated task worktree using macOS's native Seatbelt terminal sandbox (`--sandbox`) and the session-scoped policy in `agy-sandbox-settings.json` (`--settings`). It refuses non-Git directories and refuses to run directly on `main` or `master`.

@@ -1,10 +1,20 @@
 #!/bin/sh
 set -eu
 
-usage() { echo "Usage: $0 /absolute/path/to/worktree -- codex [arguments]" >&2; exit 64; }
+usage() { echo "Usage: $0 /absolute/path/to/worktree [--run-scope ID --worktree-access ro|rw] -- codex [arguments]" >&2; exit 64; }
 [ "$#" -ge 3 ] || usage
 worktree=$1; shift
-[ "$1" = "--" ] || usage
+scope=
+if [ "$1" = "--run-scope" ]; then
+  [ "$#" -ge 6 ] && [ "$3" = "--worktree-access" ] || usage
+  scope=$2
+  access=$4
+  case "$scope" in ''|*[!0-9a-f]*) usage ;; esac
+  [ "${#scope}" -eq 64 ] || usage
+  case "$access" in ro|rw) ;; *) usage ;; esac
+  shift 4
+fi
+[ "$#" -ge 2 ] && [ "$1" = "--" ] || usage
 shift
 [ -d "$worktree" ] || { echo "Worktree does not exist: $worktree" >&2; exit 66; }
 worktree=$(cd "$worktree" && pwd -P)
@@ -15,6 +25,7 @@ proxy_image=${AGENT_CODEX_PROXY_IMAGE:-agent-control-openai-proxy:local}
 network=${AGENT_CODEX_NETWORK:-agent-control-codex-internal}
 proxy=${AGENT_CODEX_PROXY_NAME:-agent-control-openai-proxy}
 volume=${AGENT_CODEX_AUTH_VOLUME:-agent-control-codex-auth}
+workspace_mount="type=bind,source=$worktree,target=/workspace"
 
 interactive=false
 if [ "$#" -eq 1 ] && [ "$1" = "codex" ]; then
@@ -26,10 +37,48 @@ if [ "$#" -eq 1 ] && [ "$1" = "codex" ]; then
   set -- codex --no-daemon
 fi
 
-docker network inspect "$network" >/dev/null 2>&1 || docker network create --internal "$network" >/dev/null
-docker volume create "$volume" >/dev/null
-if docker inspect "$proxy" >/dev/null 2>&1; then docker start "$proxy" >/dev/null 2>&1 || true; else
-  docker run -d --name "$proxy" --restart unless-stopped --cap-drop ALL --security-opt no-new-privileges=true --network bridge "$proxy_image" >/dev/null
+if [ -n "$scope" ]; then
+  [ "$(git -C "$worktree" rev-parse --show-toplevel)" = "$worktree" ] &&
+    [ -f "$worktree/.git" ] && [ ! -L "$worktree/.git" ] ||
+    { echo "An isolated run requires a linked Git worktree root." >&2; exit 65; }
+  case "$worktree" in *','*|*'"'*) echo "Unsupported character in Docker mount path." >&2; exit 65 ;; esac
+  docker_client_version=$(docker version --format '{{.Client.Version}}')
+  docker_client_major=${docker_client_version%%.*}
+  case "$docker_client_major" in
+    ''|*[!0-9]*) echo "Cannot determine Docker CLI version: $docker_client_version" >&2; exit 69 ;;
+  esac
+  # Docker 25 renamed the option that excludes nested mounts.
+  if [ "$docker_client_major" -lt 25 ]; then
+    workspace_mount="$workspace_mount,bind-nonrecursive=true"
+  else
+    workspace_mount="$workspace_mount,bind-recursive=disabled"
+  fi
+  if [ "$access" = ro ]; then workspace_mount="$workspace_mount,readonly"; fi
+  worktree_key=$(printf '%s' "$worktree" | git hash-object --stdin)
+  volume="agent-codex-run-$scope"
+  attempt_dir=$(mktemp -d)
+  cidfile="$attempt_dir/container-id"
+  network_id=
+  proxy_id=
+  cleanup() {
+    if [ -s "$cidfile" ]; then docker rm -f "$(cat "$cidfile")" >/dev/null 2>&1 || true; fi
+    if [ -n "$proxy_id" ]; then docker rm -f "$proxy_id" >/dev/null 2>&1 || true; fi
+    if [ -n "$network_id" ]; then docker network rm "$network_id" >/dev/null 2>&1 || true; fi
+    rm -f "$cidfile"
+    rmdir "$attempt_dir"
+  }
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  proxy="agc-codex-proxy-${attempt_dir##*.}"
+  network_id=$(docker network create --internal "$proxy")
+  network=$network_id
+  proxy_id=$(docker run -d --name "$proxy" --cap-drop ALL --security-opt no-new-privileges=true --network bridge "$proxy_image")
+else
+  docker network inspect "$network" >/dev/null 2>&1 || docker network create --internal "$network" >/dev/null
+  if docker inspect "$proxy" >/dev/null 2>&1; then docker start "$proxy" >/dev/null 2>&1 || true; else
+    docker run -d --name "$proxy" --restart unless-stopped --cap-drop ALL --security-opt no-new-privileges=true --network bridge "$proxy_image" >/dev/null
+  fi
 fi
 sleep 1
 if ! docker inspect --format '{{.State.Running}}' "$proxy" 2>/dev/null | grep -qx true; then
@@ -38,11 +87,24 @@ if ! docker inspect --format '{{.State.Running}}' "$proxy" 2>/dev/null | grep -q
   exit 70
 fi
 docker network inspect "$network" | grep -q "\"$proxy\"" || docker network connect "$network" "$proxy"
-docker run --rm --user root --mount "type=volume,source=$volume,target=/home/sandbox/.codex" "$image" sh -c "mkdir -p /home/sandbox/.codex && chown -R $(id -u):$(id -g) /home/sandbox/.codex"
 
-exec docker run --rm --init --interactive="$interactive" --tty="$interactive" --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges=true \
+docker volume create "$volume" >/dev/null
+session_mount="type=volume,source=$volume,target=/home/sandbox/.codex"
+if [ -n "$scope" ]; then
+  session_mount="$session_mount,volume-nocopy"
+  docker run --rm --network none --user root --mount "$session_mount" "$image" \
+    chown "$(id -u):$(id -g)" /home/sandbox/.codex
+  set -- --name "agent-codex-worktree-$worktree_key" --cidfile "$cidfile" --dns 127.0.0.1 \
+    --mount "type=bind,source=$worktree/.git,target=/workspace/.git,readonly" \
+    --mount "$workspace_mount" --workdir /workspace "$image" "$@"
+else
+  docker run --rm --user root --mount "$session_mount" "$image" sh -c "mkdir -p /home/sandbox/.codex && chown -R $(id -u):$(id -g) /home/sandbox/.codex"
+  set -- --mount "$workspace_mount" --workdir /workspace "$image" "$@"
+fi
+
+set -- docker run --rm --init --interactive="$interactive" --tty="$interactive" --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges=true \
   --pids-limit "${AGENT_SANDBOX_PIDS:-256}" --memory "${AGENT_SANDBOX_MEMORY:-2g}" --cpus "${AGENT_SANDBOX_CPUS:-2}" \
   --user "$(id -u):$(id -g)" --env HOME=/home/sandbox --env HTTPS_PROXY="http://$proxy:3128" --env HTTP_PROXY="http://$proxy:3128" --env NO_PROXY=localhost,127.0.0.1 \
   --tmpfs /tmp:rw,noexec,nosuid,nodev,size=512m \
-  --mount "type=volume,source=$volume,target=/home/sandbox/.codex" \
-  --mount "type=bind,source=$worktree,target=/workspace" --workdir /workspace "$image" "$@"
+  --mount "$session_mount" "$@"
+if [ -n "$scope" ]; then "$@"; else exec "$@"; fi
