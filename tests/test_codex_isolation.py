@@ -52,7 +52,7 @@ class CodexIsolationTests(unittest.TestCase):
                 run["task_id"], agent="codex", run={**run, "task_id": "different-task"}
             )
 
-    def test_scoped_runner_selects_a_nonrecursive_mount_for_each_docker_cli_version(self) -> None:
+    def test_scoped_runner_connects_proxy_and_selects_a_compatible_mount(self) -> None:
         run = self.make_run("compatibility", writable=False)
         invocation = self.controller.agent_command(run["task_id"], agent="codex", run=run)["command"]
         with TemporaryDirectory(prefix="agc-fake-docker-") as directory:
@@ -61,6 +61,8 @@ class CodexIsolationTests(unittest.TestCase):
 case "$1 $2" in
     "version --format") printf '%s\\n' "$DOCKER_TEST_VERSION" ;;
     "network create") echo network-id ;;
+    "network connect") printf 'connect %s %s\\n' "$3" "$4" ;;
+    "network inspect") echo 172.30.0.2/16 ;;
     "run -d") echo proxy-id ;;
     "inspect --format") echo true ;;
     "run --rm") printf '%s\\n' "$@" ;;
@@ -79,6 +81,9 @@ esac
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f"target=/workspace,{mount_option},readonly", result.stdout)
+                    self.assertIn("HTTPS_PROXY=http://172.30.0.2:3128", result.stdout)
+                    steps = result.stdout.splitlines()
+                    self.assertLess(steps.index("connect network-id proxy-id"), steps.index("--init"))
 
     @unittest.skipUnless(os.environ.get("AGC_TEST_DOCKER") == "1", "Requires access to Docker and the Codex images")
     def test_two_run_sandboxes_have_separate_mounts_and_session_data(self) -> None:
@@ -98,6 +103,12 @@ esac
                     test -f README.md
                     test ! -e "$1"
                     test ! -w .git
+                    node -e '
+                        const proxy = new URL(process.env.HTTPS_PROXY);
+                        const socket = require("node:net").connect(Number(proxy.port), proxy.hostname);
+                        socket.on("connect", () => socket.end());
+                        socket.setTimeout(3000, () => socket.destroy(new Error("Proxy connection timed out")));
+                    '
                     test ! -e "$HOME/.codex/probe"
                     printf '%s' "$2" > "$HOME/.codex/probe"
                     if [ "$2" = 0 ]; then

@@ -86,7 +86,19 @@ if ! docker inspect --format '{{.State.Running}}' "$proxy" 2>/dev/null | grep -q
   docker logs "$proxy" >&2 || true
   exit 70
 fi
-docker network inspect "$network" | grep -q "\"$proxy\"" || docker network connect "$network" "$proxy"
+proxy_host=$proxy
+if [ -n "$scope" ]; then
+  docker network connect "$network" "$proxy_id"
+  proxy_address=$(docker network inspect --format '{{range .Containers}}{{println .IPv4Address}}{{end}}' "$network")
+  proxy_host=${proxy_address%%/*}
+  if ! printf '%s\n' "$proxy_host" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+    echo "Could not determine the proxy IPv4 address on the run network." >&2
+    exit 70
+  fi
+else
+  docker network inspect --format '{{range .Containers}}{{println .Name}}{{end}}' "$network" |
+    grep -Fxq "$proxy" || docker network connect "$network" "$proxy"
+fi
 
 docker volume create "$volume" >/dev/null
 session_mount="type=volume,source=$volume,target=/home/sandbox/.codex"
@@ -104,7 +116,7 @@ fi
 
 set -- docker run --rm --init --interactive="$interactive" --tty="$interactive" --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges=true \
   --pids-limit "${AGENT_SANDBOX_PIDS:-256}" --memory "${AGENT_SANDBOX_MEMORY:-2g}" --cpus "${AGENT_SANDBOX_CPUS:-2}" \
-  --user "$(id -u):$(id -g)" --env HOME=/home/sandbox --env HTTPS_PROXY="http://$proxy:3128" --env HTTP_PROXY="http://$proxy:3128" --env NO_PROXY=localhost,127.0.0.1 \
+  --user "$(id -u):$(id -g)" --env HOME=/home/sandbox --env HTTPS_PROXY="http://$proxy_host:3128" --env HTTP_PROXY="http://$proxy_host:3128" --env NO_PROXY=localhost,127.0.0.1 \
   --tmpfs /tmp:rw,noexec,nosuid,nodev,size=512m \
   --mount "$session_mount" "$@"
 if [ -n "$scope" ]; then "$@"; else exec "$@"; fi

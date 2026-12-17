@@ -53,6 +53,8 @@ For managed runs, the controller builds the runner arguments from the saved perm
 
 With the Codex and proxy images built, run `AGC_TEST_DOCKER=1 python3 -m unittest tests.test_codex_isolation -v` to verify the two worktree mounts and separate session volumes on Docker. The test uses temporary worktrees and needs no Codex login.
 
+Run `sh docker/verify-codex-login.sh` to check authentication in a managed run. Complete the device sign-in in your browser when prompted. The probe checks that a new container using the same volume can make a Codex request and that a second run starts logged out. It removes both test volumes on exit.
+
 ## Prepared Antigravity (`agy`) runner
 
 `run-agy.sh` runs Google's Antigravity CLI (`agy`) inside an isolated task worktree using macOS's native Seatbelt terminal sandbox (`--sandbox`) and the session-scoped policy in `agy-sandbox-settings.json` (`--settings`). It refuses non-Git directories and refuses to run directly on `main` or `master`.
