@@ -14,6 +14,7 @@ _MIGRATIONS = (
     (1, "0001_agents_and_runs.sql"),
     (2, "0002_run_queue.sql"),
     (3, "0003_events.sql"),
+    (4, "0004_decisions.sql"),
 )
 
 

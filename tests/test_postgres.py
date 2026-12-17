@@ -144,3 +144,68 @@ class PostgresStoreTests(unittest.TestCase):
         resumed = events.read_after(first_page[0]["event_id"], agent_id="agent-a")
         self.assertEqual([event["event_id"] for event in resumed], [second_id])
         self.assertEqual(events.read_after(0, agent_id="agent-b"), [])
+
+    def test_decisions_are_scoped_to_the_run_and_accept_one_answer(self) -> None:
+        import psycopg
+
+        from agent_control.postgres import IdempotencyConflict
+        from agent_control.postgres_decisions import DecisionStale, InvalidDecisionAnswer, PostgresDecisionStore
+        from agent_control.postgres_events import PostgresEventStore
+
+        for run_id, task_id in (("run-1", "task-1"), ("run-2", "task-2"), ("run-3", "task-3")):
+            self.store.create_run(
+                run_id, agent_id="agent-a", project_id="project-a", task_id=task_id, host_id="mac-a"
+            )
+        with psycopg.connect(self.isolated_dsn) as connection:
+            connection.execute("UPDATE runs SET state = 'active'")
+
+        decisions = PostgresDecisionStore(self.isolated_dsn)
+        decisions.open_question(
+            "decision-1", run_id="run-1", question="Which menu should remain?",
+            options={"keep": "Keep current", "replace": "Replace"},
+        )
+        decisions.open_question("decision-2", run_id="run-2", question="What label should I use?")
+        with self.assertRaises(DecisionStale):
+            decisions.answer("decision-1", run_id="run-2", idempotency_key="wrong-run", option_id="keep")
+        with self.assertRaises(InvalidDecisionAnswer):
+            decisions.answer("decision-1", run_id="run-1", idempotency_key="wrong-option", option_id="missing")
+        with self.assertRaises(InvalidDecisionAnswer):
+            decisions.answer("decision-2", run_id="run-2", idempotency_key="wrong-form", option_id="keep")
+        self.assertEqual(len(decisions.list_open("project-a")), 2)
+        self.assertEqual(decisions.list_open("other-project"), [])
+
+        start = Barrier(2, timeout=5)
+
+        def answer(option_id: str):
+            start.wait()
+            try:
+                return decisions.answer("decision-1", run_id="run-1", idempotency_key=option_id, option_id=option_id)
+            except DecisionStale:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            accepted = [decision for decision in pool.map(answer, ("keep", "replace")) if decision is not None]
+        self.assertEqual(len(accepted), 1)
+        winner = accepted[0]
+        self.assertEqual(winner["state"], "answered")
+        request = {"run_id": "run-1", "idempotency_key": winner["answer_key"]}
+        self.assertEqual(decisions.answer("decision-1", **request, **winner["answer"]), winner)
+        with self.assertRaises(IdempotencyConflict):
+            decisions.answer("decision-1", **request, text="Different answer")
+        self.assertEqual(self.store.get_run("run-1")["state"], "waiting_for_decision")
+
+        self.assertTrue(decisions.mark_stale("decision-2", run_id="run-2"))
+        with self.assertRaises(DecisionStale):
+            decisions.answer("decision-2", run_id="run-2", idempotency_key="late", text="New label")
+        self.assertEqual(decisions.list_open("project-a"), [])
+
+        decisions.open_question("decision-3", run_id="run-3", question="What label should I use?")
+        written = decisions.answer("decision-3", run_id="run-3", idempotency_key="label", text="New label")
+        self.assertEqual(written["answer"], {"text": "New label"})
+
+        events = PostgresEventStore(self.isolated_dsn).read_after(0, project_id="project-a")
+        answers = [event for event in events if event["type"] == "decision.answered"]
+        self.assertEqual([(event["run_id"], event["data"]) for event in answers], [
+            ("run-1", {"decision_id": "decision-1"}),
+            ("run-3", {"decision_id": "decision-3"}),
+        ])
