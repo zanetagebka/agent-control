@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import os
 import sys
-from pathlib import Path
 
 from .cli_commands import execute_command, report_command_error
 from .cli_parser import build_parser
 from .cli_shell import run_locked_shell as run_locked_shell
 from .cli_shell import tokenize_shell_line as tokenize_shell_line
 from .controller import Controller
-from .paths import project_root
+from .paths import controller_home
 from .projects import ProjectRegistry
 
 
@@ -33,8 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     has_separator = "--" in raw
     args = parser.parse_args(head)
 
-    default_home = project_root() / ".agent-control"
-    root = Path(os.environ.get("AGENT_CONTROL_HOME") or default_home).resolve()
+    root = controller_home()
     registry = ProjectRegistry(root)
     try:
         controller = Controller(root) if args.command in {"help", "install"} else registry.current()

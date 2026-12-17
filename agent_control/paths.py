@@ -1,5 +1,6 @@
 """Paths shared by the controller, state store, and runners."""
 
+import os
 from pathlib import Path
 
 
@@ -13,3 +14,7 @@ def ensure_inside(base: Path, *segments: str) -> Path:
 
 def project_root() -> Path:
     return Path(__file__).resolve().parent.parent
+
+
+def controller_home() -> Path:
+    return Path(os.environ.get("AGENT_CONTROL_HOME") or project_root() / ".agent-control").resolve()
