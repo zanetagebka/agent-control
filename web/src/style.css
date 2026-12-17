@@ -31,6 +31,7 @@ p { color: var(--muted); line-height: 1.6; }
 .workspace { max-width: 70rem; margin: 0 auto; padding: clamp(1.25rem, 5vw, 3rem) 1.25rem; }
 .content { min-width: 0; }
 .page-heading { margin-bottom: 1.25rem; }
+.page-heading h1:focus { outline: none; }
 .panel { display: grid; gap: 1rem; border: 1px solid var(--border); border-radius: 1.1rem; padding: clamp(1.2rem, 5vw, 2rem); background: var(--surface); }
 .login-panel { max-width: 29rem; margin: clamp(1rem, 8vh, 5rem) auto 0; }
 .login-form { display: grid; gap: .7rem; }

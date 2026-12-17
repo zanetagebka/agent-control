@@ -1,6 +1,10 @@
+[build-system]
+requires = ["setuptools>=66.1"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "agent-control"
-version = "0.3.0"
+dynamic = ["version"]
 description = "Safe local Git worktree and sandbox controller for coding-agent workflows"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -23,3 +27,6 @@ namespaces = false
 
 [tool.setuptools.package-data]
 agent_control = ["migrations/*.sql"]
+
+[tool.setuptools.dynamic]
+version = { file = ["VERSION"] }

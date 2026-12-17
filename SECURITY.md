@@ -2,6 +2,12 @@
 
 Agent Control is experimental software for running coding agents with layered local safeguards. It is not a guarantee of isolation.
 
+## Model hosting and data confidentiality
+
+For sensitive repositories, the safest option for data confidentiality is local inference on a trusted host, with internet egress blocked for both the agent sandbox and the model runtime. This keeps prompts, source snippets, and tool output away from external inference providers. Apply the same per-run sandbox and permission controls to local agents.
+
+Local model integration is planned. The current hosted adapter may send prompts and selected project context to its model provider.
+
 ## Supported versions
 
 Security fixes are applied to the latest development version only.
