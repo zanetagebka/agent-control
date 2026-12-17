@@ -8,17 +8,23 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .paths import controller_home
+from .paths import controller_home, project_root
 from .projects import ProjectRegistry
-from .web_sessions import OwnerSessions, SESSION_COOKIE, SESSION_SECONDS
+from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
+from .web_pwa import mount_pwa
+from .web_sessions import LoginThrottled, OwnerSessions, SESSION_COOKIE, SESSION_SECONDS
 
 
 class LoginRequest(BaseModel):
-    access_code: str
+    password: str = Field(
+        min_length=1,
+        max_length=MAX_PASSWORD_LENGTH,
+        validation_alias=AliasChoices("password", "access_code"),
+    )
 
 
 def _failure(status: int, code: str, message: str) -> HTTPException:
@@ -44,7 +50,14 @@ def _task_view(project_id: str, task: dict, run_id: str | None) -> dict:
     }
 
 
-def create_app(root: str | Path, *, origin: str, access_code: str, postgres_dsn: str | None = None) -> FastAPI:
+def create_app(
+    root: str | Path,
+    *,
+    origin: str,
+    password_hash: PasswordHash,
+    postgres_dsn: str | None = None,
+    pwa_directory: Path | None = None,
+) -> FastAPI:
     parsed = urlsplit(origin)
     if (
         parsed.scheme != "https"
@@ -54,7 +67,7 @@ def create_app(root: str | Path, *, origin: str, access_code: str, postgres_dsn:
         or parsed.password is not None
     ):
         raise ValueError("AGC_WEB_ORIGIN must be an HTTPS origin without a path")
-    sessions = OwnerSessions(access_code)
+    sessions = OwnerSessions(password_hash)
     registry = ProjectRegistry(root)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[parsed.hostname], www_redirect=False)
@@ -104,9 +117,16 @@ def create_app(root: str | Path, *, origin: str, access_code: str, postgres_dsn:
 
     @api.post("/session", dependencies=[Depends(require_origin)])
     def login(body: LoginRequest, request: Request, response: Response):
-        token = sessions.login(body.access_code, request.cookies.get(SESSION_COOKIE))
+        try:
+            token = sessions.login(body.password, request.cookies.get(SESSION_COOKIE))
+        except LoginThrottled as error:
+            raise HTTPException(
+                429,
+                detail={"code": "login_throttled", "message": "Too many login attempts"},
+                headers={"Retry-After": str(error.retry_after)},
+            ) from None
         if token is None:
-            raise _failure(401, "invalid_access_code", "Invalid access code")
+            raise _failure(401, "invalid_password", "Invalid password")
         response.set_cookie(
             SESSION_COOKIE, token, max_age=SESSION_SECONDS, secure=True, httponly=True, samesite="strict"
         )
@@ -207,6 +227,8 @@ def create_app(root: str | Path, *, origin: str, access_code: str, postgres_dsn:
 
     api.include_router(protected)
     app.include_router(api)
+    if pwa_directory is not None:
+        mount_pwa(app, pwa_directory)
     return app
 
 
@@ -218,11 +240,20 @@ def main() -> None:
     dsn = os.environ.get("AGC_POSTGRES_DSN")
     if not dsn:
         raise SystemExit("Set AGC_POSTGRES_DSN to the Agent Control PostgreSQL database.")
+    root = controller_home()
+    try:
+        password_hash = PasswordHash.load(root)
+    except FileNotFoundError:
+        raise SystemExit("Set the owner password with python3 -m agent_control.web_password.") from None
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
+    pwa = project_root() / "web" / "dist"
     app = create_app(
-        controller_home(),
+        root,
         origin=os.environ.get("AGC_WEB_ORIGIN", ""),
-        access_code=os.environ.get("AGC_WEB_ACCESS_CODE", ""),
+        password_hash=password_hash,
         postgres_dsn=dsn,
+        pwa_directory=pwa if (pwa / "index.html").is_file() else None,
     )
     PostgresStore(dsn).migrate()
     uvicorn.run(app, host="127.0.0.1", port=8765, proxy_headers=False)

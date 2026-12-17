@@ -9,3 +9,6 @@ __pycache__/
 *.log
 .coverage
 htmlcov/
+*.egg-info/
+/web/node_modules/
+/web/dist/
