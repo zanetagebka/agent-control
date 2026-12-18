@@ -1,0 +1,267 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+
+import { readApi, statusLabel } from './read-api'
+import { request, useSession } from './session'
+
+type Project = { project_id: string; name: string }
+type Task = { task_id: string; description: string; status: string }
+type Conversation = {
+  session_id: string
+  project_id: string
+  project_name: string
+  task_attached: boolean
+  task_id: string | null
+  task_description: string | null
+  state: string | null
+}
+type Turn = {
+  run_id: string
+  instruction: string
+  reply: string | null
+  state: string
+}
+type Details = Conversation & { turns: Turn[]; next_offset: number | null; can_send: boolean }
+
+const props = defineProps<{ sessionId: string }>()
+const owner = useSession()
+const projects = ref<Project[]>([])
+const sessions = ref<Conversation[]>([])
+const tasks = ref<Task[]>([])
+const details = ref<Details>()
+const turns = ref<Turn[]>([])
+const projectId = ref('')
+const taskId = ref('')
+const text = ref('')
+const loading = ref(true)
+const busy = ref(false)
+const error = ref('')
+const page = ref<number | null>(null)
+const older = ref<number | null>(null)
+const pendingStates = ['queued', 'starting', 'active', 'waiting_for_decision', 'stop_requested']
+const turnPending = computed(() => pendingStates.includes(turns.value.at(-1)?.state ?? ''))
+let timer: number | undefined
+let alive = true
+let loadingDetails = false
+let createKey: string | undefined
+let messageKey: string | undefined
+
+function sessionHref(id: string) {
+  return `#sessions/${encodeURIComponent(id)}`
+}
+
+function detailsPath() {
+  return `sessions/${encodeURIComponent(props.sessionId)}`
+}
+
+async function post(path: string, body?: unknown, key?: string) {
+  const headers: Record<string, string> = {}
+  if (key) headers['Idempotency-Key'] = key
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  const response = await request(path, {
+    method: 'POST',
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }, 20_000)
+  if (response.status === 401) void owner.synchronize()
+  const result = await response.json().catch(() => undefined)
+  if (!response.ok) throw new Error(result?.error?.message ?? 'Could not save your request.')
+  return result
+}
+
+async function loadDetails() {
+  if (loadingDetails) return
+  loadingDetails = true
+  try {
+    const updated = await readApi<Details>(detailsPath())
+    if (!alive) return
+    const hadDetails = Boolean(details.value)
+    if (!updated.task_attached && !hadDetails) {
+      const { tasks: available } = await readApi<{ tasks: Task[] }>(
+        `projects/${encodeURIComponent(updated.project_id)}/tasks`,
+      )
+      if (!alive) return
+      tasks.value = available.filter((task) => !['closed', 'deleted', 'merged', 'rejected'].includes(task.status))
+    }
+    const newIds = new Set(updated.turns.map((turn) => turn.run_id))
+    const hasOverlap = turns.value.some((turn) => newIds.has(turn.run_id))
+    if (hasOverlap) {
+      const firstUpdated = turns.value.findIndex((turn) => newIds.has(turn.run_id))
+      const previous = turns.value.slice(0, firstUpdated)
+      turns.value = [...previous, ...updated.turns]
+      if (older.value !== null) older.value = turns.value.length
+    } else {
+      turns.value = updated.turns
+      older.value = updated.next_offset
+    }
+    details.value = updated
+  } finally {
+    loadingDetails = false
+  }
+}
+
+async function loadList(offset = 0) {
+  const result = await readApi<{ sessions: Conversation[]; next_offset: number | null }>(`sessions?offset=${offset}`)
+  if (!alive) return
+  sessions.value = offset ? [...sessions.value, ...result.sessions] : result.sessions
+  page.value = result.next_offset
+}
+
+async function action(work: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await work()
+  } catch (failure) {
+    if (alive) error.value = failure instanceof Error ? failure.message : 'Could not complete the request.'
+  } finally {
+    busy.value = false
+  }
+}
+
+function create() {
+  return action(async () => {
+    if (!projectId.value) return
+    createKey ??= crypto.randomUUID()
+    const created = await post(`projects/${encodeURIComponent(projectId.value)}/sessions`, undefined, createKey)
+    if (alive) window.location.hash = sessionHref(created.session_id)
+  })
+}
+
+function attach() {
+  return action(async () => {
+    if (!taskId.value) return
+    await post(`${detailsPath()}/task`, { task_id: taskId.value })
+    await loadDetails()
+  })
+}
+
+function send() {
+  return action(async () => {
+    const message = text.value.trim()
+    if (!message) return
+    messageKey ??= crypto.randomUUID()
+    const accepted = await post(`${detailsPath()}/messages`, { text: message }, messageKey)
+    if (!alive) return
+    if (!turns.value.some((turn) => turn.run_id === accepted.run_id)) {
+      turns.value = [...turns.value, {
+        run_id: accepted.run_id,
+        instruction: message,
+        reply: null,
+        state: accepted.state,
+      }]
+    }
+    text.value = ''
+    messageKey = undefined
+    await loadDetails()
+  })
+}
+
+function loadOlder() {
+  return action(async () => {
+    if (older.value === null) return
+    const result = await readApi<Details>(`${detailsPath()}?offset=${older.value}`)
+    if (!alive) return
+    const displayed = new Set(turns.value.map((turn) => turn.run_id))
+    turns.value = [...result.turns.filter((turn) => !displayed.has(turn.run_id)), ...turns.value]
+    older.value = result.next_offset
+  })
+}
+
+async function initialize() {
+  loading.value = true
+  await action(async () => {
+    if (props.sessionId) await loadDetails()
+    else {
+      const registered = await readApi<{ projects: Project[] }>('projects')
+      if (!alive) return
+      projects.value = registered.projects
+      await loadList()
+    }
+  })
+  loading.value = false
+}
+
+onMounted(() => {
+  void initialize()
+  if (props.sessionId) {
+    timer = window.setInterval(() => {
+      if (!busy.value && turnPending.value && document.visibilityState === 'visible') {
+        void loadDetails().catch(() => undefined)
+      }
+    }, 4000)
+  }
+})
+
+onUnmounted(() => {
+  alive = false
+  window.clearInterval(timer)
+})
+</script>
+
+<template>
+  <a v-if="sessionId" class="back-link" href="#sessions">All sessions</a>
+  <section class="panel" :aria-busy="loading || busy">
+    <p v-if="loading" role="status">Loading…</p>
+    <template v-else-if="!sessionId">
+      <form class="new-task-form" @submit.prevent="create">
+        <h2>New session</h2>
+        <label for="session-project">Project</label>
+        <select id="session-project" v-model="projectId" required :disabled="busy" @change="createKey = undefined">
+          <option value="" disabled>Choose a project</option>
+          <option v-for="project in projects" :key="project.project_id" :value="project.project_id">{{ project.name }}</option>
+        </select>
+        <button class="primary-button" type="submit" :disabled="busy || !projectId">Create session</button>
+      </form>
+      <h2>Project sessions</h2>
+      <ul v-if="sessions.length" class="data-list">
+        <li v-for="entry in sessions" :key="entry.session_id">
+          <a :href="sessionHref(entry.session_id)">
+            <span>{{ entry.task_description ?? 'New session' }}</span>
+            <small>{{ entry.project_name }}<template v-if="entry.state"> · {{ statusLabel(entry.state) }}</template></small>
+          </a>
+        </li>
+      </ul>
+      <p v-else>No sessions yet.</p>
+      <button v-if="page !== null" class="secondary-button" type="button" :disabled="busy"
+        @click="action(() => loadList(page ?? 0))">More sessions</button>
+    </template>
+    <template v-else-if="details">
+      <p>{{ details.project_name }}</p>
+      <h2>{{ details.task_description ?? 'New session' }}</h2>
+      <form v-if="!details.task_attached" class="new-task-form" @submit.prevent="attach">
+        <label for="session-task">Task</label>
+        <select id="session-task" v-model="taskId" required :disabled="busy">
+          <option value="" disabled>Choose a task</option>
+          <option v-for="task in tasks" :key="task.task_id" :value="task.task_id">{{ task.description }}</option>
+        </select>
+        <button class="primary-button" type="submit" :disabled="busy || !taskId">Attach task</button>
+      </form>
+      <template v-else>
+        <button v-if="older !== null" class="secondary-button" type="button" :disabled="busy" @click="loadOlder">
+          Older messages
+        </button>
+        <ol v-if="turns.length" class="conversation-turns">
+          <li v-for="turn in turns" :key="turn.run_id">
+            <strong>You</strong>
+            <p>{{ turn.instruction }}</p>
+            <strong>Codex</strong>
+            <p v-if="turn.reply">{{ turn.reply }}</p>
+            <p v-else class="task-status">{{ statusLabel(turn.state) }}</p>
+          </li>
+        </ol>
+        <form v-if="details.can_send" class="new-task-form" @submit.prevent="send">
+          <label for="session-message">Message</label>
+          <textarea id="session-message" v-model="text" rows="4" maxlength="4000" required :disabled="busy"
+            @input="messageKey = undefined" />
+          <button class="primary-button" type="submit"
+            :disabled="busy || !text.trim() || turnPending">Send message</button>
+        </form>
+        <p v-else>This task is unavailable for new messages.</p>
+      </template>
+    </template>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <button v-if="error && !details && !loading" class="secondary-button" type="button" @click="initialize">Try again</button>
+  </section>
+</template>

@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 import AddProjectView from './AddProjectView.vue'
 import AgentsView from './AgentsView.vue'
+import ConversationSessions from './ConversationSessions.vue'
 import ProjectsView from './ProjectsView.vue'
 import { useSession } from './session'
 
@@ -19,10 +20,12 @@ const session = useSession()
 const screen = ref<Screen>('home')
 const projectId = ref('')
 const taskId = ref('')
+const conversationId = ref('')
 const addingProject = computed(() => screen.value === 'projects' && projectId.value === 'add' && !taskId.value)
 const pageTitle = computed(() => {
   if (addingProject.value) return 'Add project'
   if (screen.value === 'projects' && taskId.value) return 'Task details'
+  if (screen.value === 'sessions' && conversationId.value) return 'Session'
   return screens[screen.value]
 })
 const heading = ref<HTMLHeadingElement | null>(null)
@@ -44,6 +47,8 @@ function updateScreen() {
   screen.value = Object.hasOwn(screens, name) ? name as Screen : 'home'
   projectId.value = ''
   taskId.value = ''
+  conversationId.value = ''
+  if (screen.value === 'sessions' && /^[a-z0-9-]+$/.test(project)) conversationId.value = project
   if (screen.value === 'projects') {
     try {
       projectId.value = decodeURIComponent(project)
@@ -167,9 +172,9 @@ onUnmounted(() => {
         <AddProjectView v-else-if="addingProject" />
         <ProjectsView v-else-if="screen === 'projects'" :key="projectId" :project-id="projectId" :task-id="taskId" />
         <AgentsView v-else-if="screen === 'agents'" />
+        <ConversationSessions v-else-if="screen === 'sessions'" :key="conversationId" :session-id="conversationId" />
         <section v-else class="panel">
-          <p v-if="screen === 'sessions'">Session history will appear here.</p>
-          <p v-else>Questions that need your answer will appear here.</p>
+          <p>Questions that need your answer will appear here.</p>
         </section>
       </template>
     </main>

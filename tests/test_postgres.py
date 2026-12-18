@@ -52,6 +52,39 @@ class PostgresStoreTests(unittest.TestCase):
         self.assertEqual(uploads.read("project-a", "task-0002"), {})
         self.assertEqual(self.store.latest_task_runs("project-a", ["task-0001"]), {})
 
+    def test_conversation_includes_legacy_reply_and_keeps_project_boundaries(self) -> None:
+        from psycopg.errors import UniqueViolation
+
+        from agent_control.postgres_conversations import PostgresConversationStore
+
+        sessions = PostgresConversationStore(self.isolated_dsn)
+        sessions.create("session-a", "project-a")
+        sessions.create("session-b", "project-a")
+        sessions.create("session-c", "project-b")
+        self.assertIsNone(sessions.get("session-a")["task_id"])
+        self.assertIsNone(sessions.attach("session-a", "project-b", "task-0001"))
+        self.assertIsNotNone(sessions.attach("session-a", "project-a", "task-0001"))
+        with self.assertRaises(UniqueViolation):
+            sessions.attach("session-b", "project-a", "task-0001")
+        self.assertIsNotNone(sessions.attach("session-c", "project-b", "task-0001"))
+        self.assertIsNone(sessions.attach("session-a", "project-a", "task-0002"))
+        for project, run_id, reply in (("project-a", "legacy", "first reply"), ("project-b", "other", "private")):
+            self.store.enqueue_run(
+                run_id, agent_id="codex", project_id=project, task_id="task-0001", host_id="mac-a",
+                instruction="Analyse", request_scope=f"owner:submit:{project}", idempotency_key=run_id,
+            )
+            claimed = self.store.claim_next_run("mac-a", "worker-a", project_ids=[project])
+            self.assertEqual(claimed["run_id"], run_id)
+            self.store.set_claimed_run_state(run_id, "worker-a", "active")
+            self.store.set_claimed_run_state(run_id, "worker-a", "finished", reply=reply)
+        self.store.enqueue_run(
+            "follow-up", agent_id="codex", project_id="project-a", task_id="task-0001", host_id="mac-a",
+            instruction="Continue", request_scope="owner:message:session-a", idempotency_key="send",
+        )
+        self.assertEqual([row["run_id"] for row in sessions.turns("project-a", "task-0001")], ["follow-up", "legacy"])
+        self.assertEqual([row["reply"] for row in sessions.context("project-a", "task-0001", "follow-up")], ["first reply"])
+        self.assertEqual({row["session_id"] for row in sessions.list(["project-b"])}, {"session-c"})
+
     def test_settings_and_run_snapshots_persist_independently(self) -> None:
         from agent_control.postgres import PermissionsVersionMismatch, PostgresStore
 

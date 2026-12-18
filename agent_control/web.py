@@ -19,6 +19,7 @@ from .projects import ProjectRegistry
 from .runners import MANAGED_AGENT_ADAPTER
 from .web_agents import agent_routes
 from .web_codex_login import ProjectCodexConnections, codex_login_routes
+from .web_conversations import conversation_routes
 from .web_events import MAX_EVENT_ID, resume_cursor, task_event_stream
 from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
 from .web_pwa import mount_pwa
@@ -346,6 +347,7 @@ def create_app(
         ))
     if runs is not None and folders is not None and host_id:
         protected.include_router(task_routes(runs, registry, folders, host_id, require_origin, _failure))
+        protected.include_router(conversation_routes(runs, registry, folders, host_id, require_origin, _failure))
     api.include_router(protected)
     app.include_router(api)
     if pwa_directory is not None:

@@ -8,6 +8,7 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Added
 
+- **2026-12-18** Added project sessions with task attachment, saved conversations, and follow-up messages in the same task worktree.
 - **2026-12-18** Added separate Codex connections for trusted private projects, with device sign-in and reconnection from the phone.
 - **2026-12-18** Added a Start task action for queued Codex tasks without a managed run.
 - **2026-12-18** Added task closing and removal from the project list with queued-run cancellation.

@@ -106,3 +106,19 @@ select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit
   }
   .navigation a { font-size: .75rem; padding-inline: .2rem; }
 }
+.conversation-turns {
+  display: grid;
+  gap: 1rem;
+  list-style: none;
+  padding: 0;
+}
+
+.conversation-turns li {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 1rem;
+}
+
+.conversation-turns p {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

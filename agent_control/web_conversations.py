@@ -1,0 +1,193 @@
+"""Expose project conversations to the authenticated owner."""
+
+import re
+from hashlib import sha256
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, Field
+
+from .runners import MANAGED_AGENT_ADAPTER
+
+
+class SessionTask(BaseModel):
+    task_id: str = Field(max_length=128)
+
+
+class SessionMessage(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+def conversation_routes(runs, registry, folders, host_id, require_origin, failure) -> APIRouter:
+    from psycopg.errors import UniqueViolation
+
+    from .postgres_conversations import PostgresConversationStore
+    from .postgres_task_attachments import PostgresTaskAttachmentStore
+
+    store = PostgresConversationStore(runs.dsn)
+    uploads = PostgresTaskAttachmentStore(runs.dsn)
+    router = APIRouter()
+
+    def key_from(request: Request) -> str:
+        keys = request.headers.getlist("Idempotency-Key")
+        if len(keys) != 1 or not re.fullmatch(r"[a-zA-Z0-9._:-]{1,128}", keys[0]):
+            raise failure(400, "invalid_idempotency_key", "A valid Idempotency-Key is required.")
+        return keys[0]
+
+    def get_project(project_id: str):
+        try:
+            return registry.get_approved(project_id, folders)
+        except KeyError:
+            raise failure(404, "project_not_found", "Project not found.") from None
+        except (OSError, ValueError):
+            raise failure(409, "project_unavailable", "This project is outside the approved folder or unavailable.") from None
+
+    def get_session(session_id: str):
+        row = store.get(session_id)
+        if row is None:
+            raise failure(404, "session_not_found", "Session not found.")
+        return row, get_project(row["project_id"])
+
+    def task_context(project, task_id: str | None):
+        if task_id is None:
+            return None
+        try:
+            task = project.get(task_id)
+        except (KeyError, ValueError):
+            return None
+        return task if task.get("id") == task_id and task["status"] != "deleted" else None
+
+    def view(row, name: str, task) -> dict:
+        project_id = row["project_id"]
+        return {
+            "session_id": row["session_id"],
+            "project_id": project_id,
+            "project_name": name,
+            "task_attached": row["task_id"] is not None,
+            "task_id": f"{project_id}:{task['id']}" if task else None,
+            "task_description": task["description"] if task else None,
+            "state": row.get("state"),
+            "updated_at": row.get("updated_at", row.get("created_at")),
+        }
+
+    @router.get("/sessions")
+    def list_sessions(project_id: str | None = None, offset: int = Query(default=0, ge=0)):
+        entries, _ = registry.list()
+        eligible = [
+            entry["project_id"] for entry in entries
+            if (project_id is None or entry["project_id"] == project_id)
+            and Path(entry["repository"]).is_relative_to(folders.root)
+        ]
+        rows = store.list(eligible, offset=offset) if eligible else []
+        projects = {}
+        sessions = []
+        for row in rows[:50]:
+            identifier = row["project_id"]
+            try:
+                if identifier not in projects:
+                    projects[identifier] = registry.get_approved(identifier, folders)
+            except (KeyError, OSError, ValueError):
+                continue
+            project = projects[identifier]
+            sessions.append(view(row, Path(project.load()["repository"]).name, task_context(project, row["task_id"])))
+        return {"sessions": sessions, "next_offset": offset + 50 if len(rows) > 50 else None}
+
+    @router.post("/projects/{project_id}/sessions", status_code=201, dependencies=[Depends(require_origin)])
+    def create_session(project_id: str, request: Request):
+        key = key_from(request)
+        get_project(project_id)
+        digest = sha256(f"{project_id}:{key}".encode()).hexdigest()[:32]
+        session_id = f"session-{digest}"
+        store.create(session_id, project_id)
+        return {"session_id": session_id}
+
+    @router.get("/sessions/{session_id}")
+    def session_details(session_id: str, offset: int = Query(default=0, ge=0)):
+        row, project = get_session(session_id)
+        task = task_context(project, row["task_id"])
+        turns = store.turns(row["project_id"], task["id"], offset=offset) if task else []
+        name = Path(project.load()["repository"]).name
+        return {
+            **view(row, name, task),
+            "state": turns[0]["state"] if turns and offset == 0 else None,
+            "turns": list(reversed(turns[:20])),
+            "next_offset": offset + 20 if len(turns) > 20 else None,
+            "can_send": _can_send(task),
+        }
+
+    @router.post("/sessions/{session_id}/task", dependencies=[Depends(require_origin)])
+    def attach_task(session_id: str, body: SessionTask):
+        row, project = get_session(session_id)
+        project_id, _, task_id = body.task_id.partition(":")
+        if project_id != row["project_id"]:
+            raise failure(404, "task_not_found", "Choose a task from this project.")
+        try:
+            with project.locked_task(task_id) as task:
+                if task["status"] == "deleted":
+                    raise KeyError(task_id)
+                attached = store.attach(session_id, project_id, task_id)
+        except (KeyError, ValueError):
+            raise failure(404, "task_not_found", "Task not found.") from None
+        except UniqueViolation:
+            raise failure(409, "task_already_attached", "This task already has a session. Open it from Sessions.") from None
+        if attached is None:
+            raise failure(409, "session_already_attached", "This session already has a task.")
+        return {"session_id": session_id}
+
+    @router.post("/sessions/{session_id}/messages", status_code=202, dependencies=[Depends(require_origin)])
+    def send_message(session_id: str, body: SessionMessage, request: Request):
+        key = key_from(request)
+        text = body.text.strip()
+        if not text or "\x00" in text:
+            raise failure(422, "invalid_message", "Enter a message.")
+        row, project = get_session(session_id)
+        project_id, task_id = row["project_id"], row["task_id"]
+        if task_id is None:
+            raise failure(409, "task_required", "Attach a task before sending a message.")
+        scope = f"owner:message:{session_id}"
+
+        def replay():
+            saved = runs.find_request(scope, key)
+            if saved is not None and saved["instruction"] != text:
+                raise failure(409, "idempotency_conflict", "This message key was already used with different text.")
+            return saved
+
+        def require_idle():
+            if runs.has_pending_task_run(project_id, task_id):
+                raise failure(409, "session_busy", "Wait for the current turn to finish.")
+
+        run = replay()
+        if run is None and runs.has_pending_task_run(project_id, task_id):
+            run = replay()
+            if run is None:
+                raise failure(409, "session_busy", "Wait for the current turn to finish.")
+        if run is None:
+            try:
+                with project.locked_task(task_id) as task:
+                    run = replay()
+                    if run is None:
+                        require_idle()
+                        if not _can_send(task):
+                            raise failure(409, "task_unavailable", "This task cannot start another turn.")
+                        files = uploads.read(project_id, task_id) if task.get("savedWithoutRun") else None
+                        if files is None:
+                            previous = runs.latest_task_runs(project_id, [task_id]).get(task_id)
+                            files = runs.run_attachments(previous) if previous else {}
+                        run = runs.enqueue_run(
+                            f"run-{uuid4().hex}", agent_id=MANAGED_AGENT_ADAPTER, project_id=project_id,
+                            task_id=task_id, host_id=host_id, instruction=text, request_scope=scope,
+                            idempotency_key=key, attachments=files,
+                        )
+            except KeyError:
+                raise failure(404, "task_or_agent_unavailable", "The task or its Codex agent is unavailable.") from None
+        return {"run_id": run["run_id"], "state": run["state"]}
+
+    return router
+
+
+def _can_send(task) -> bool:
+    return bool(
+        task and task["agent"] == MANAGED_AGENT_ADAPTER
+        and task["status"] in {"queued", "planned", "sandbox_ready", "sandbox_failed", "changes_requested"}
+    )

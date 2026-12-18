@@ -721,11 +721,18 @@ class Controller:
         )
 
     @contextmanager
-    def managed_worktree(self, task_id: str, agent: str):
-        """Create a fresh task worktree and serialize controller writes during the run."""
+    def managed_worktree(self, task_id: str, agent: str, *, follow_up: bool = False):
+        """Hold controller writes while a managed run uses the task worktree."""
         with self._state_store.locked():
             task = self.get(task_id)
-            if task["agent"] != agent or task["status"] not in {"queued", "planned"}:
+            if task["agent"] != agent:
+                raise RuntimeError("Managed runs require a task assigned to the matching agent.")
+            if follow_up and task["status"] in {"sandbox_ready", "sandbox_failed", "changes_requested"}:
+                if not task.get("worktree"):
+                    raise RuntimeError("The session's task worktree is unavailable.")
+                yield task
+                return
+            if task["status"] not in {"queued", "planned"}:
                 raise RuntimeError("Managed runs require a fresh task assigned to the matching agent.")
             if task["status"] == "queued":
                 self.plan(task_id)

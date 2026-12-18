@@ -75,6 +75,23 @@ class PostgresRunStore:
             )
             return dict(rows)
 
+    def find_request(self, scope: str, key: str):
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            return connection.execute(
+                "SELECT * FROM runs WHERE request_scope = %s AND idempotency_key = %s", (scope, key),
+            ).fetchone()
+
+    def has_pending_task_run(self, project_id: str, task_id: str) -> bool:
+        with psycopg.connect(self.dsn) as connection:
+            return connection.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM runs WHERE project_id = %s AND task_id = %s AND state = ANY(%s)
+                )
+                """,
+                (project_id, task_id, ["queued", *LIVE_RUN_STATES]),
+            ).fetchone()[0]
+
     def enqueue_run(
         self,
         run_id: str,

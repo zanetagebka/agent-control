@@ -70,7 +70,7 @@ The web app supports owner sign-in, project registration, task submission, task 
 
 ### Sessions
 
-**Sessions** currently shows a placeholder. The planned view will list conversations with their project names. Start a session inside a project, attach a task from that project, and send a message when you want the agent to start. Replies and follow-ups will live in the session, along with a preview when the project supports one. Task details under **Projects** already show the latest run state and **Technical events**, with live updates at the end of the history.
+**Sessions** lists conversations with their project names. Under **New session**, choose a project and attach one of its tasks. **Send message** queues a Codex turn. The first turn prepares the task worktree. Follow-ups use the same worktree and start a fresh isolated run with a new permission snapshot. Each run receives the current message, the task description, and excerpts from up to five recent completed turns. When you attach a task that already has run history, its earlier replies are visible in the conversation. Agent Control keeps the full recorded messages available in the session and lets you load older messages on demand. Preview controls are planned.
 
 ### Inbox
 

@@ -86,6 +86,26 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(command[command.index("--codex-home") + 1], str(home))
         self.store.set_claimed_run_state.assert_called_with("run-one", "worker-a", "finished")
 
+    @patch("agent_control.postgres_conversations.PostgresConversationStore.context")
+    @patch("agent_control.worker._run_command", return_value=0)
+    def test_follow_up_reuses_worktree_with_previous_reply_and_new_permissions(self, execute, context):
+        context.return_value = [{"instruction": "Analyse the files", "reply": "The input needs validation."}]
+        self.store.run_attachments.return_value = {}
+        self.assertTrue(self.process())
+        first = execute.call_args.args[0]
+        self.claim.update(
+            run_id="run-two", instruction="Add the validation", request_scope="owner:message:session-test",
+            permissions_snapshot={"worktree_write": True},
+        )
+        self.assertTrue(self.process())
+        follow_up = execute.call_args.args[0]
+        self.assertEqual(follow_up[1], first[1])
+        self.assertNotEqual(follow_up[3], first[3])
+        self.assertEqual(follow_up[5], "rw")
+        self.assertIn("The input needs validation.", follow_up[-1])
+        self.assertIn("Current user message:\nAdd the validation", follow_up[-1])
+        context.assert_called_once_with(self.project.project_id, self.task["id"], "run-two")
+
     def test_phone_worker_leaves_tasks_queued_without_a_project_connection(self):
         self.assertFalse(self.process(project_connections={}))
         self.store.claim_next_run.assert_not_called()

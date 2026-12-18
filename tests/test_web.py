@@ -571,6 +571,73 @@ class WebReadApiTests(unittest.TestCase):
             self.assertEqual(enqueue.call_args.kwargs["attachments"], {"note.txt": b"hello"})
 
     @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
+    def test_sessions_queue_only_explicit_same_project_messages_and_replay_retries(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from agent_control.web import create_app
+
+        project_id = self.project_ids["project-a"]
+        other_id = self.project_ids["project-b"]
+        origin = {"Origin": ORIGIN}
+        key = {**origin, "Idempotency-Key": "open-session"}
+        start = f"/api/v1/projects/{project_id}/sessions"
+        with (
+            patch("agent_control.postgres_conversations.PostgresConversationStore") as sessions,
+            patch("agent_control.postgres_runs.PostgresRunStore.find_request", return_value=None) as request,
+            patch("agent_control.postgres_runs.PostgresRunStore.has_pending_task_run", return_value=False) as pending,
+            patch("agent_control.postgres_runs.PostgresRunStore.latest_task_runs", return_value={}),
+            patch("agent_control.postgres_runs.PostgresRunStore.enqueue_run",
+                  return_value={"run_id": "new-run", "state": "queued"}) as enqueue,
+        ):
+            app = create_app(
+                self.state, origin=ORIGIN, password_hash=PASSWORD_HASH, postgres_dsn="unused",
+                working_folder=self.state.parent, host_id="mac-a",
+            )
+            store = sessions.return_value
+            project = ProjectRegistry(self.state).get(project_id)
+            task = project.create("Check the output", agent="codex")
+            with TestClient(app, base_url=ORIGIN) as client:
+                self.assertEqual(client.post(start, headers=key).status_code, 401)
+                self.assertEqual(client.post("/api/v1/session", headers=origin, json={"password": PASSWORD}).status_code, 200)
+                self.assertEqual(client.post(start, headers={"Idempotency-Key": "open-session"}).status_code, 403)
+                created = client.post(start, headers=key)
+                self.assertEqual(created.status_code, 201, created.text)
+                sid = created.json()["session_id"]
+                self.assertEqual(client.post(start, headers=key).json(), created.json())
+                row = {"project_id": project_id, "task_id": None, "session_id": sid}
+                store.get.return_value = row
+                path = f"/api/v1/sessions/{sid}"
+                send = f"{path}/messages"
+                text = {"text": "Continue the analysis"}
+                self.assertEqual(client.post(send, headers=key, json=text).status_code, 409)
+                self.assertEqual(client.post(f"{path}/task", headers=origin, json={
+                    "task_id": f"{other_id}:{task['id']}",
+                }).status_code, 404)
+                store.attach.assert_not_called()
+                self.assertEqual(client.post(f"{path}/task", headers=origin, json={
+                    "task_id": f"{project_id}:{task['id']}",
+                }).status_code, 200)
+                store.attach.assert_called_once_with(sid, project_id, task["id"])
+                enqueue.assert_not_called()
+                row["task_id"] = task["id"]
+                store.turns.return_value = [{"reply": "Earlier reply", "run_id": "legacy", "state": "finished"}]
+                self.assertEqual(client.get(path).json()["turns"][0]["reply"], "Earlier reply")
+                pending.return_value = True
+                self.assertEqual(client.post(send, headers=key, json=text).status_code, 409)
+                enqueue.assert_not_called()
+                pending.return_value = False
+                sent = client.post(send, headers=key, json=text)
+                self.assertEqual(sent.status_code, 202, sent.text)
+                enqueue.assert_called_once()
+                self.assertEqual(enqueue.call_args.kwargs["task_id"], task["id"])
+                self.assertEqual(enqueue.call_args.kwargs["request_scope"], f"owner:message:{sid}")
+                request.return_value = {**sent.json(), "instruction": text["text"]}
+                pending.return_value = True
+                self.assertEqual(client.post(send, headers=key, json=text).json(), sent.json())
+                self.assertEqual(client.post(send, headers=key, json={"text": "Different"}).status_code, 409)
+                enqueue.assert_called_once()
+
+    @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
     def test_task_event_stream_resumes_after_last_event_id(self) -> None:
         from fastapi.testclient import TestClient
 

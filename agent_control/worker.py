@@ -114,6 +114,21 @@ def _run_command(command: list[str], *, cancelled=None) -> int | None:
                 child.wait()
 
 
+def conversation_instruction(run: dict, task: dict, dsn: str) -> str:
+    from .postgres_conversations import PostgresConversationStore
+
+    turns = PostgresConversationStore(dsn).context(run["project_id"], run["task_id"], run["run_id"])
+    context = [
+        {"user": turn["instruction"][:2000], "agent": turn["reply"][:3000]}
+        for turn in reversed(turns)
+    ]
+    return (
+        f"Attached task: {task['description']}\n\n"
+        f"Recent conversation for reference (JSON): {json.dumps(context, ensure_ascii=False)}\n\n"
+        f"Current user message:\n{run['instruction']}"
+    )
+
+
 def process_next_run(
     store, registry: ProjectRegistry, folders: ProjectFolders, host_id: str, worker_id: str, *,
     herdr: str | None = None,
@@ -156,10 +171,15 @@ def process_next_run(
                     else:
                         store.defer_claimed_run(run_id, worker_id)
                     return False
-            stack.enter_context(project.managed_worktree(task_id, MANAGED_AGENT_ADAPTER))
+            scope = run.get("request_scope") or ""
+            conversation = scope.startswith("owner:message:")
+            task = stack.enter_context(project.managed_worktree(
+                task_id, MANAGED_AGENT_ADAPTER, follow_up=conversation,
+            ))
             uploads = None
-            prompt = project.agent_prompt(run["instruction"])
-            if (run.get("request_scope") or "").startswith(("owner:submit:", "owner:retry:", "owner:start:")):
+            instruction = conversation_instruction(run, task, store.dsn) if conversation else run["instruction"]
+            prompt = project.agent_prompt(instruction)
+            if scope.startswith(("owner:submit:", "owner:retry:", "owner:start:", "owner:message:")):
                 files = store.run_attachments(run_id)
                 if files:
                     uploads = Path(stack.enter_context(TemporaryDirectory(prefix="agc-attachments-"))).resolve()

@@ -1,0 +1,83 @@
+"""Store project sessions and read their turns from existing runs and events."""
+
+import psycopg
+from psycopg.rows import dict_row
+
+
+_TURNS = """
+    SELECT run.run_id, run.state, run.instruction, run.created_at, reply.text AS reply
+    FROM runs AS run
+    LEFT JOIN LATERAL (
+        SELECT data->>'text' AS text FROM events
+        WHERE run_id = run.run_id AND type = 'agent.message'
+        ORDER BY event_id DESC LIMIT 1
+    ) AS reply ON true
+    WHERE run.project_id = %s AND run.task_id = %s AND run.state IS NOT NULL
+"""
+
+
+class PostgresConversationStore:
+    def __init__(self, dsn: str) -> None:
+        self.dsn = dsn
+
+    def create(self, session_id: str, project_id: str) -> None:
+        with psycopg.connect(self.dsn) as connection:
+            connection.execute(
+                "INSERT INTO project_sessions (session_id, project_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (session_id, project_id),
+            )
+
+    def get(self, session_id: str):
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            return connection.execute(
+                "SELECT * FROM project_sessions WHERE session_id = %s", (session_id,),
+            ).fetchone()
+
+    def list(self, project_ids: list[str], *, offset: int = 0):
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            return connection.execute(
+                """
+                SELECT sessions.*, latest.state, COALESCE(latest.created_at, sessions.created_at) AS updated_at
+                FROM project_sessions AS sessions
+                LEFT JOIN LATERAL (
+                    SELECT state, created_at FROM runs
+                    WHERE project_id = sessions.project_id AND task_id = sessions.task_id AND state IS NOT NULL
+                    ORDER BY created_at DESC, run_id DESC LIMIT 1
+                ) AS latest ON true
+                WHERE sessions.project_id = ANY(%s)
+                ORDER BY updated_at DESC, sessions.session_id DESC
+                LIMIT 51 OFFSET %s
+                """,
+                (project_ids, offset),
+            ).fetchall()
+
+    def attach(self, session_id: str, project_id: str, task_id: str):
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            return connection.execute(
+                """
+                UPDATE project_sessions SET task_id = %s
+                WHERE session_id = %s AND project_id = %s AND (task_id IS NULL OR task_id = %s)
+                RETURNING *
+                """,
+                (task_id, session_id, project_id, task_id),
+            ).fetchone()
+
+    def turns(self, project_id: str, task_id: str, *, offset: int = 0, limit: int = 21):
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            return connection.execute(
+                _TURNS + " ORDER BY run.created_at DESC, run.run_id DESC LIMIT %s OFFSET %s",
+                (project_id, task_id, limit, offset),
+            ).fetchall()
+
+    def context(self, project_id: str, task_id: str, run_id: str):
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            return connection.execute(
+                _TURNS + """
+                AND run.state = 'finished' AND reply.text IS NOT NULL
+                AND (run.created_at, run.run_id) < (
+                    SELECT created_at, run_id FROM runs WHERE run_id = %s
+                )
+                ORDER BY run.created_at DESC, run.run_id DESC LIMIT 5
+                """,
+                (project_id, task_id, run_id),
+            ).fetchall()
