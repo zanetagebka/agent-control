@@ -36,9 +36,11 @@ When implementation succeeds, Agent Control starts the review automatically and 
 
 ## Persistent Codex sign-in on the host
 
-Let the owner connect Codex once per Mac and reuse that authorization for managed tasks until it expires or is revoked. Keep credentials under host control and give each run its own isolated worktree, session data, and permission snapshot. Evaluate an officially supported host authentication integration for the existing Codex login. A dedicated Agent Control sign-in can provide a separate credential lifecycle when the Mac's existing login cannot be reused.
+For trusted private automation on the Mac, give Agent Control a dedicated Codex login. Keep one protected authentication cache for the worker and separate worktrees, session data, and permission snapshots for each run. Provision only the authentication file into each run that uses this mode. Let Codex refresh it, save the latest cache back to protected storage, and remove the run copy after use. Serialize the complete credential lifecycle per login. Keep the desktop Codex login independent so the desktop and worker can refresh their sessions independently. [Codex authentication for trusted runners](https://learn.chatgpt.com/docs/auth/ci-cd-auth)
 
-Verify credential refresh across consecutive and concurrent runs, clear sign-in status in the panel, and recovery after revocation. Keep credentials out of task worktrees, attachments, logs, and the phone app.
+Verify that two consecutive tasks complete after one sign-in, simultaneous tasks respect the credential lock, and revocation results in a visible sign-in request. Keep credentials out of task worktrees, attachments, logs, and the phone app.
+
+For distribution, evaluate the documented **Sign in with ChatGPT** integration for locally hosted apps. Keep OAuth renewal on the host and verify which Codex app-server capabilities the preview supports. Business and Enterprise workspaces can also use scoped Codex access tokens for trusted automation. [Sign in with ChatGPT overview](https://developers.openai.com/siwc/token-sharing-open-source) · [Codex app-server integration](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) · [Codex access tokens](https://learn.chatgpt.com/docs/enterprise/access-tokens)
 
 ## Task errors and agent-assisted recovery
 
