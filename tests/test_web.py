@@ -426,8 +426,11 @@ class WebReadApiTests(unittest.TestCase):
             cancel.assert_not_called()
             self.assertEqual(client.post(f"{path}/close", headers=origin).status_code, 204)
             self.assertEqual(client.get(path).json()["status"], "closed")
+            self.assertEqual(client.post(f"{path}/reopen", headers=origin).status_code, 204)
+            self.assertEqual(client.get(path).json()["status"], "queued")
             self.assertEqual(client.delete(path, headers=origin).status_code, 204)
             self.assertEqual(client.get(path).status_code, 404)
+            self.assertEqual(client.post(f"{path}/reopen", headers=origin).status_code, 404)
             self.assertEqual(client.get(f"/api/v1/projects/{project_id}/tasks").json()["tasks"], [])
             cancel.assert_called_with(project_id, "task-0001")
 

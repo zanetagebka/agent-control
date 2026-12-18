@@ -102,6 +102,8 @@ class ControllerTests(unittest.TestCase):
         controller.archive_task(task["id"])
         self.assertIsNone(controller.current_active_task())
         self.assertEqual(controller.list()[0]["status"], "closed")
+        controller.reopen_task(task["id"])
+        self.assertEqual(controller.list()[0]["status"], "sandbox_ready")
         controller.archive_task(task["id"], delete=True)
         controller.cleanup_finished()
         self.assertEqual(controller.list(), [])

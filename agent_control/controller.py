@@ -739,12 +739,34 @@ class Controller:
             return
         if task["status"] == "deleted":
             raise KeyError(task_id)
+        if not delete:
+            task["closedFrom"] = task["status"]
         task["status"] = status
         task["updatedAt"] = utc_now()
         message = "Task removed from the project list." if delete else "Task closed."
         task["events"].append({"at": task["updatedAt"], "type": status, "message": message})
         if state.get("activeTaskId") == task_id:
             state["activeTaskId"] = None
+        self.save(state)
+
+    @_serialize_state
+    def reopen_task(self, task_id: str) -> None:
+        state = self.load()
+        task = self._find_task(state, task_id)
+        if task["status"] == "deleted":
+            raise KeyError(task_id)
+        if task["status"] != "closed":
+            return
+        previous = task.pop("closedFrom", None)
+        if previous is None:
+            statuses = {*ACTIVE_STATUSES, "accepted", "merged", "rejected"}
+            previous = next(
+                (event["type"] for event in reversed(task["events"]) if event["type"] in statuses),
+                "sandbox_ready" if task.get("worktree") else "queued",
+            )
+        task["status"] = previous
+        task["updatedAt"] = utc_now()
+        task["events"].append({"at": task["updatedAt"], "type": "reopened", "message": "Task reopened."})
         self.save(state)
 
     def launch(

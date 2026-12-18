@@ -139,6 +139,17 @@ def task_routes(store, registry, folders, host_id, require_origin, failure) -> A
     def close_task(task_id: str):
         return archive(task_id, delete=False)
 
+    @router.post("/tasks/{task_id}/reopen", status_code=204, dependencies=[Depends(require_origin)])
+    def reopen_task(task_id: str):
+        project_id, _, local_id = task_id.partition(":")
+        try:
+            project = registry.get(project_id)
+            with project.locked_task(local_id):
+                project.reopen_task(local_id)
+        except KeyError:
+            raise failure(404, "task_not_found", "Task not found.") from None
+        return Response(status_code=204)
+
     @router.delete("/tasks/{task_id}", status_code=204, dependencies=[Depends(require_origin)])
     def delete_task(task_id: str):
         return archive(task_id, delete=True)

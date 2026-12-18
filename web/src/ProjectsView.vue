@@ -77,7 +77,7 @@ async function startTask() {
   }
 }
 
-async function archiveTask(remove: boolean) {
+async function changeTask(action: 'close' | 'delete' | 'reopen') {
   if (!task.value || savingLifecycle.value) return
   const taskId = task.value.task_id
   const projectId = task.value.project_id
@@ -85,7 +85,8 @@ async function archiveTask(remove: boolean) {
   lifecycleError.value = ''
   try {
     const path = `tasks/${encodeURIComponent(taskId)}`
-    const response = await request(remove ? path : `${path}/close`, { method: remove ? 'DELETE' : 'POST' })
+    const remove = action === 'delete'
+    const response = await request(remove ? path : `${path}/${action}`, { method: remove ? 'DELETE' : 'POST' })
     if (response.status === 401) void session.synchronize()
     if (!response.ok) {
       const result = await response.json().catch(() => undefined)
@@ -177,14 +178,17 @@ watch(
       <div v-if="task.can_manage" class="task-actions">
         <template v-if="confirmDelete">
           <p>Remove this task from the project list? Its files and run history will be retained on the Mac.</p>
-          <button class="secondary-button" type="button" :disabled="savingLifecycle" @click="archiveTask(true)">Confirm delete</button>
+          <button class="secondary-button" type="button" :disabled="savingLifecycle" @click="changeTask('delete')">Confirm delete</button>
           <button class="secondary-button" type="button" :disabled="savingLifecycle" @click="confirmDelete = false">Cancel</button>
         </template>
         <template v-else>
           <button
             v-if="task.status !== 'closed'" class="secondary-button" type="button"
-            :disabled="savingLifecycle || starting" @click="archiveTask(false)"
+            :disabled="savingLifecycle || starting" @click="changeTask('close')"
           >Close task</button>
+          <button
+            v-else class="secondary-button" type="button" :disabled="savingLifecycle" @click="changeTask('reopen')"
+          >Reopen task</button>
           <button
             class="secondary-button" type="button" :disabled="savingLifecycle || starting" @click="confirmDelete = true"
           >Delete task</button>
