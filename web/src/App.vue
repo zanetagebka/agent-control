@@ -28,6 +28,7 @@ const pageTitle = computed(() => {
 const heading = ref<HTMLHeadingElement | null>(null)
 const content = ref<HTMLElement | null>(null)
 const password = ref('')
+const remember = ref(false)
 const statusLabel = computed(() => ({
   checking: 'Checking connection',
   connected: 'Connected to your Mac',
@@ -64,9 +65,10 @@ function onVisible() {
 }
 
 async function login() {
-  await session.changeSession('POST', password.value)
+  await session.changeSession('POST', password.value, remember.value)
   if (session.authenticated) {
     password.value = ''
+    remember.value = false
     await nextTick()
     heading.value?.focus()
   }
@@ -127,6 +129,10 @@ onUnmounted(() => {
             type="password" autocomplete="current-password" autocapitalize="none"
             spellcheck="false" maxlength="128" required
           >
+          <label class="remember-session">
+            <input v-model="remember" type="checkbox">
+            Keep me signed in for 30 days
+          </label>
           <button type="submit" class="primary-button" :disabled="session.busy">
             {{ session.busy ? 'Signing in…' : 'Sign in' }}
           </button>

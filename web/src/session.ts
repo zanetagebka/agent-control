@@ -51,7 +51,7 @@ export const useSession = defineStore('session', () => {
     }
   }
 
-  async function changeSession(method: 'POST' | 'DELETE', password?: string) {
+  async function changeSession(method: 'POST' | 'DELETE', password?: string, remember = false) {
     if (busy.value) return
     ++version
     busy.value = true
@@ -61,7 +61,7 @@ export const useSession = defineStore('session', () => {
         method,
         ...(method === 'POST' && {
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password }),
+          body: JSON.stringify({ password, remember }),
         }),
       })
       recordStatus(response)

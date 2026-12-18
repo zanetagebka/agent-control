@@ -35,6 +35,8 @@ p { color: var(--muted); line-height: 1.6; }
 .panel { display: grid; gap: 1rem; border: 1px solid var(--border); border-radius: 1.1rem; padding: clamp(1.2rem, 5vw, 2rem); background: var(--surface); }
 .login-panel { max-width: 29rem; margin: clamp(1rem, 8vh, 5rem) auto 0; }
 .login-form { display: grid; gap: .7rem; }
+.remember-session { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; cursor: pointer; }
+.remember-session input { width: 1.15rem; height: 1.15rem; margin: 0; accent-color: var(--accent); }
 label { font-weight: 600; }
 input { width: 100%; padding: .8rem; color: inherit; background: #101821; border: 1px solid #536a7b; border-radius: .55rem; }
 select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit; background: #101821; border: 1px solid #536a7b; border-radius: .55rem; }

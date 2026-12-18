@@ -13,6 +13,7 @@ from agent_control.web_password import PASSWORD_FILE, PasswordHash
 from agent_control.web_sessions import (
     LOGIN_ATTEMPTS,
     LOGIN_WINDOW_SECONDS,
+    REMEMBERED_SESSION_SECONDS,
     SESSION_COOKIE,
     SESSION_SECONDS,
     LoginThrottled,
@@ -26,6 +27,11 @@ PASSWORD_HASH = PasswordHash.from_password(PASSWORD)
 
 
 class OwnerSessionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
     def test_password_hash_survives_reload_and_can_be_replaced(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -45,7 +51,7 @@ class OwnerSessionTests(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [stored])
 
     def test_session_rotation_expiry_and_logout(self) -> None:
-        sessions = OwnerSessions(PASSWORD_HASH)
+        sessions = OwnerSessions(PASSWORD_HASH, self.root)
         with patch("agent_control.web_sessions.monotonic", return_value=100) as clock:
             self.assertIsNone(sessions.login("wrong", None))
             first = sessions.login(PASSWORD, None)
@@ -60,7 +66,7 @@ class OwnerSessionTests(unittest.TestCase):
             self.assertFalse(sessions.valid(expiring))
 
     def test_failed_password_attempts_temporarily_throttle_login(self) -> None:
-        sessions = OwnerSessions(PASSWORD_HASH)
+        sessions = OwnerSessions(PASSWORD_HASH, self.root)
         with patch("agent_control.web_sessions.monotonic", return_value=100) as clock:
             for _ in range(LOGIN_ATTEMPTS):
                 self.assertIsNone(sessions.login("wrong", None))
@@ -68,6 +74,32 @@ class OwnerSessionTests(unittest.TestCase):
                 sessions.login(PASSWORD, None)
             clock.return_value += LOGIN_WINDOW_SECONDS
             self.assertTrue(sessions.valid(sessions.login(PASSWORD, None)))
+
+    def test_remembered_session_has_fixed_expiry_and_is_bound_to_the_password(self) -> None:
+        sessions = OwnerSessions(PASSWORD_HASH, self.root)
+        with patch("agent_control.web_sessions.time", return_value=100) as clock:
+            remembered = sessions.login(PASSWORD, None, remember=True)
+            regular = sessions.login(PASSWORD, None)
+            stored = self.root / "web-sessions.json"
+            self.assertEqual(stored.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(remembered, stored.read_text())
+            reopened = OwnerSessions(PASSWORD_HASH, self.root)
+            self.assertFalse(reopened.valid(regular))
+            self.assertTrue(reopened.valid(remembered))
+            replacement = PasswordHash.from_password(PASSWORD)
+            self.assertFalse(OwnerSessions(replacement, self.root).valid(remembered))
+            clock.return_value += REMEMBERED_SESSION_SECONDS - 1
+            self.assertTrue(reopened.valid(remembered))
+            clock.return_value += 1
+            self.assertFalse(reopened.valid(remembered))
+
+    def test_signing_in_again_revokes_the_previous_remembered_session(self) -> None:
+        sessions = OwnerSessions(PASSWORD_HASH, self.root)
+        first = sessions.login(PASSWORD, None, remember=True)
+        second = sessions.login(PASSWORD, first, remember=True)
+        self.assertFalse(sessions.valid(first))
+        sessions.login(PASSWORD, second)
+        self.assertFalse(sessions.valid(second))
 
 
 @unittest.skipUnless(find_spec("fastapi") and find_spec("httpx"), "Requires the optional web-test dependencies")
@@ -146,6 +178,29 @@ class WebReadApiTests(unittest.TestCase):
         cached_form = self.client.post(path, json={"access_code": PASSWORD}, headers=headers)
         self.assertEqual(cached_form.status_code, 200)
         self.assertEqual(self.client.get(path).status_code, 200)
+
+    def test_remember_me_cookie_survives_api_restart_and_logout_revokes_it(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from agent_control.web import create_app
+
+        path = "/api/v1/session"
+        origin = {"Origin": ORIGIN}
+        body = {"password": PASSWORD}
+        default = self.client.post(path, json=body, headers=origin)
+        self.assertIn(f"Max-Age={SESSION_SECONDS}", default.headers["set-cookie"])
+        invalid = self.client.post(path, json={**body, "remember": "true"}, headers=origin)
+        self.assertEqual(invalid.status_code, 422)
+        remembered = self.client.post(path, json={**body, "remember": True}, headers=origin)
+        self.assertEqual(remembered.status_code, 200)
+        self.assertIn(f"Max-Age={REMEMBERED_SESSION_SECONDS}", remembered.headers["set-cookie"])
+        cookie = {"Cookie": f"{SESSION_COOKIE}={self.client.cookies[SESSION_COOKIE]}"}
+
+        restarted = create_app(self.state, origin=ORIGIN, password_hash=PASSWORD_HASH)
+        with TestClient(restarted, base_url=ORIGIN) as reopened:
+            self.assertEqual(reopened.get(path, headers=cookie).status_code, 200)
+            self.assertEqual(reopened.delete(path, headers={**cookie, **origin}).status_code, 204)
+        self.assertEqual(self.client.get(path, headers=cookie).status_code, 401)
 
     def test_project_read_api_cannot_select_or_register_a_host_folder(self) -> None:
         repository = self.state.parent / "unregistered-repo"

@@ -96,6 +96,8 @@ ENV_WORKING_FOLDER="$HOME/development" ./bin/agc-web
 
 Choose the absolute directory you want **Projects → Add project** to browse. The launcher installs missing web dependencies, builds the PWA, and asks for a password on the first launch. Open the HTTPS address it prints in Safari on the iPhone and sign in.
 
+On a personal device, select **Keep me signed in for 30 days** on the sign-in form. The remembered session survives an API restart and expires 30 days after sign-in. Use **Sign out** to end it early.
+
 The launcher uses the database specified by `AGC_POSTGRES_DSN` when that variable is set. Keep using that setting to preserve access to your existing task history. Otherwise, the launcher uses the PostgreSQL server tools on your PATH or from Postgres.app to start a cluster at `.agent-control/web-postgres`. The cluster keeps its data between launches and listens only on a private Unix socket. If you set `AGENT_CONTROL_HOME`, the cluster lives under that directory.
 
 Keep the terminal open while using the app. **Ctrl+C** stops the API and any PostgreSQL or Tailscale Serve processes started by the launcher. If the Mac's Tailscale hostname already serves a preview or has Funnel enabled, the launcher stops and reports the conflict. It can reuse a matching private panel route.
@@ -138,7 +140,7 @@ Open `AGC_WEB_ORIGIN` in Safari on the iPhone. Sign in with the password you set
 | Boundary | Behaviour |
 | --- | --- |
 | Network | The API binds to loopback. Use private Tailscale Serve for phone access and reserve a separate hostname for agent previews. |
-| Owner session | The panel requires a password over HTTPS. The Mac stores a salted scrypt hash. The browser holds a secure session cookie, and the session expires after 12 hours or at API restart. Repeated failed sign-ins are throttled. |
+| Owner session | The panel requires a password over HTTPS. The Mac stores a salted scrypt password hash. The browser holds a secure, HttpOnly, SameSite=Strict cookie. By default the session expires after 12 hours or at API restart. An opt-in remembered session lasts 30 days and is stored as a token digest with an expiry in the private controller directory. Signing out revokes the token. Applying a new owner password by restarting the API invalidates remembered sessions. Repeated failed sign-ins are throttled. |
 | Project picker | The Mac owner defines `ENV_WORKING_FOLDER`. Browsing and registration accept relative selections and open directories without following symlinks. Registration requires an authenticated session and a matching request origin. Task reads resolve a project ID through the host registry. |
 | Agent access | A managed run uses the assigned worktree and saved permissions. The project's worktree is the sandbox boundary. The owner uses the broader browsing directory to select repositories. |
 | Permission changes | Saving requires an authenticated session and the panel's exact origin. A version check prevents a stale page from overwriting newer settings. A retried save reuses the same request key. |

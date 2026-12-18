@@ -8,6 +8,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Added
 
+- **2026-12-18** Added an opt-in 30-day sign-in for personal devices that survives an API restart.
+
 - **2026-12-18** Added a per-agent worktree write switch for new managed Codex runs, with version checks and safe retries.
 - **2026-12-18** Added `bin/agc-web` to build the phone app and run the API, PostgreSQL, and private Tailscale Serve from one terminal.
 - **2026-12-18** Added registered projects, task status filtering, and task details to the PWA.

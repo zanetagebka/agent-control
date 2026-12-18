@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, StrictBool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -18,7 +18,7 @@ from .projects import ProjectRegistry
 from .web_agents import agent_routes
 from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
 from .web_pwa import mount_pwa
-from .web_sessions import LoginThrottled, OwnerSessions, SESSION_COOKIE, SESSION_SECONDS
+from .web_sessions import REMEMBERED_SESSION_SECONDS, SESSION_COOKIE, SESSION_SECONDS, LoginThrottled, OwnerSessions
 
 
 class LoginRequest(BaseModel):
@@ -27,6 +27,7 @@ class LoginRequest(BaseModel):
         max_length=MAX_PASSWORD_LENGTH,
         validation_alias=AliasChoices("password", "access_code"),
     )
+    remember: StrictBool = False
 
 
 class ProjectSelection(BaseModel):
@@ -74,7 +75,7 @@ def create_app(
         or parsed.password is not None
     ):
         raise ValueError("AGC_WEB_ORIGIN must be an HTTPS origin without a path")
-    sessions = OwnerSessions(password_hash)
+    sessions = OwnerSessions(password_hash, Path(root))
     registry = ProjectRegistry(root)
     folders = ProjectFolders(working_folder) if working_folder is not None else None
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
@@ -126,7 +127,7 @@ def create_app(
     @api.post("/session", dependencies=[Depends(require_origin)])
     def login(body: LoginRequest, request: Request, response: Response):
         try:
-            token = sessions.login(body.password, request.cookies.get(SESSION_COOKIE))
+            token = sessions.login(body.password, request.cookies.get(SESSION_COOKIE), remember=body.remember)
         except LoginThrottled as error:
             raise HTTPException(
                 429,
@@ -136,7 +137,8 @@ def create_app(
         if token is None:
             raise _failure(401, "invalid_password", "Invalid password")
         response.set_cookie(
-            SESSION_COOKIE, token, max_age=SESSION_SECONDS, secure=True, httponly=True, samesite="strict"
+            SESSION_COOKIE, token, max_age=REMEMBERED_SESSION_SECONDS if body.remember else SESSION_SECONDS,
+            secure=True, httponly=True, samesite="strict",
         )
         return {"authenticated": True}
 
