@@ -574,14 +574,24 @@ class Controller:
                 raise RuntimeError(f"Offline sandbox check failed for {tid}:\n{output}".strip())
         return self.accept_and_merge(tid)
 
-    def create(self, description: str, *, agent: str | None = None) -> dict[str, Any]:
+    def create(
+        self, description: str, *, agent: str | None = None, submission: tuple[str, str] | None = None
+    ) -> dict[str, Any]:
         if not description or not description.strip():
             raise ValueError("Task description is required.")
         selected_agent = normalize_agent(agent)
         with self._state_store.locked():
             state = self.load()
-            task_id = format_task_id(state["nextSequence"])
-            state["nextSequence"] += 1
+            if submission is None:
+                task_id = format_task_id(state["nextSequence"])
+                state["nextSequence"] += 1
+            else:
+                task_id, fingerprint = submission
+                existing = next((task for task in state["tasks"] if task["id"] == task_id), None)
+                if existing is not None:
+                    if existing.get("submissionFingerprint") != fingerprint:
+                        raise ValueError("This request key has already been used with different task data.")
+                    return existing
             created_at = utc_now()
             task: dict[str, Any] = {
                 "id": task_id,
@@ -601,6 +611,8 @@ class Controller:
                     }
                 ],
             }
+            if submission is not None:
+                task["submissionFingerprint"] = fingerprint
             state["tasks"].append(task)
             self.save(state)
         self.log(task, f"Task created (agent: {selected_agent}).")
@@ -677,6 +689,7 @@ class Controller:
         agent: str | None = None,
         args: list[str] | None = None,
         run: dict[str, Any] | None = None,
+        attachment_directory: Path | None = None,
     ) -> dict[str, Any]:
         state = self.load()
         task = self._find_task(state, task_id)
@@ -690,7 +703,9 @@ class Controller:
         ):
             raise ValueError("The run does not belong to this project's task worktree")
         selected_agent = normalize_agent(agent or task.get("agent"))
-        return build_agent_invocation(selected_agent, task["worktree"], args or [], run=run)
+        return build_agent_invocation(
+            selected_agent, task["worktree"], args or [], run=run, attachment_directory=attachment_directory,
+        )
 
     @contextmanager
     def managed_worktree(self, task_id: str, agent: str):

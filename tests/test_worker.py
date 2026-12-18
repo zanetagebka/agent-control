@@ -106,3 +106,24 @@ class WorkerTests(unittest.TestCase):
         self.assertNotEqual(first.args[0], second.args[0])
         self.assertEqual(first.kwargs, second.kwargs)
         self.assertEqual(first.kwargs["idempotency_key"], self.task["id"])
+
+    @patch("agent_control.worker._run_command")
+    def test_web_attachments_are_present_only_during_execution(self, execute) -> None:
+        self.claim["request_scope"] = f"owner:submit:{self.project.project_id}"
+        self.store.run_attachments.return_value = {"note.txt": b"attachment"}
+        mounted = []
+
+        def verify(command):
+            if command[-2:] == ["login", "--device-auth"]:
+                self.assertNotIn("--attachments", command)
+            else:
+                directory = Path(command[command.index("--attachments") + 1])
+                self.assertEqual((directory / "note.txt").read_bytes(), b"attachment")
+                self.assertIn("/task-attachments", command[-1])
+                mounted.append(directory)
+            return 0
+
+        execute.side_effect = verify
+        self.assertTrue(self.process())
+        self.assertEqual(len(mounted), 1)
+        self.assertFalse(mounted[0].exists())

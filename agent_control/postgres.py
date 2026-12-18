@@ -21,6 +21,7 @@ _MIGRATIONS = (
     (8, "0008_default_codex_agent.sql"),
     (9, "0009_interrupted_runs.sql"),
     (10, "0010_run_herdr_terminal.sql"),
+    (11, "0011_run_attachments.sql"),
 )
 
 

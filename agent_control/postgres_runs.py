@@ -84,6 +84,7 @@ class PostgresRunStore:
         instruction: str,
         request_scope: str,
         idempotency_key: str,
+        attachments: dict[str, bytes] | None = None,
     ):
         """Store an instruction and its permission snapshot in one transaction.
 
@@ -110,6 +111,11 @@ class PostgresRunStore:
                 (run_id, project_id, task_id, host_id, instruction, request_scope, idempotency_key, agent_id),
             ).fetchone()
             if stored is not None:
+                for name, content in (attachments or {}).items():
+                    connection.execute(
+                        "INSERT INTO run_attachments (run_id, file_name, content) VALUES (%s, %s, %s)",
+                        (run_id, name, content),
+                    )
                 self._record_run_state(connection, stored)
                 return stored
 
@@ -124,7 +130,20 @@ class PostgresRunStore:
                 agent_id, project_id, instruction
             ):
                 raise IdempotencyConflict(idempotency_key)
+            if attachments is not None:
+                stored_files = connection.execute(
+                    "SELECT file_name, content FROM run_attachments WHERE run_id = %s",
+                    (existing["run_id"],),
+                )
+                if {row["file_name"]: row["content"] for row in stored_files} != attachments:
+                    raise IdempotencyConflict(idempotency_key)
             return existing
+
+    def run_attachments(self, run_id: str) -> dict[str, bytes]:
+        with psycopg.connect(self.dsn) as connection:
+            return dict(connection.execute(
+                "SELECT file_name, content FROM run_attachments WHERE run_id = %s ORDER BY file_name", (run_id,)
+            ))
 
     def claim_next_run(self, host_id: str, worker_id: str):
         """Move one run on this host from queued to starting and record its owner."""

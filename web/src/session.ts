@@ -3,12 +3,12 @@ import { ref } from 'vue'
 
 type Connection = 'checking' | 'connected' | 'offline' | 'error'
 
-export function request(path: string, init?: RequestInit): Promise<Response> {
+export function request(path: string, init?: RequestInit, timeout = 6000): Promise<Response> {
   return fetch(`/api/v1/${path}`, {
     ...init,
     cache: 'no-store',
     credentials: 'same-origin',
-    signal: AbortSignal.timeout(6000),
+    signal: AbortSignal.timeout(timeout),
   })
 }
 

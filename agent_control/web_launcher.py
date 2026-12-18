@@ -108,17 +108,20 @@ def _web_python(root: Path) -> Path:
 
 
 @contextmanager
-def _process(command, **kwargs):
+def _process(command, *, signal_group=False, **kwargs):
     child = subprocess.Popen(command, start_new_session=True, **kwargs)
     try:
         yield child
     finally:
         if child.poll() is None:
-            child.send_signal(signal.SIGINT)
+            send_signal = (lambda sig: os.killpg(child.pid, sig)) if signal_group else child.send_signal
             try:
+                send_signal(signal.SIGINT)
                 child.wait(timeout=8)
             except subprocess.TimeoutExpired:
-                child.kill()
+                send_signal(signal.SIGKILL)
+                child.wait()
+            except ProcessLookupError:
                 child.wait()
 
 
@@ -158,18 +161,23 @@ def _launch(root: Path, state: Path, working_folder: Path) -> int:
 
     with ExitStack() as stack:
         dsn = os.environ.get("AGC_POSTGRES_DSN") or stack.enter_context(local_postgres(state))
+        environment = {
+            **os.environ,
+            "AGENT_CONTROL_HOME": str(state),
+            "AGC_WEB_ORIGIN": origin,
+            "AGC_POSTGRES_DSN": dsn,
+            "AGC_HOST_ID": os.environ.get("AGC_HOST_ID") or hostname,
+            "ENV_WORKING_FOLDER": str(working_folder),
+        }
         api = stack.enter_context(_process(
             [python, "-m", "agent_control.web"],
-            cwd=root,
-            env={
-                **os.environ,
-                "AGENT_CONTROL_HOME": str(state),
-                "AGC_WEB_ORIGIN": origin,
-                "AGC_POSTGRES_DSN": dsn,
-                "ENV_WORKING_FOLDER": str(working_folder),
-            },
+            cwd=root, env=environment,
         ))
         _wait_for(lambda: _api_health(hostname) == 401, api, "Agent Control API")
+        worker_command = [python, "-m", "agent_control.worker", "work"]
+        if herdr := os.environ.get("AGC_HERDR_CORE"):
+            worker_command.extend(["--herdr", herdr])
+        worker = stack.enter_context(_process(worker_command, cwd=root, env=environment, signal_group=True))
         # Check again after building, in case another service was configured meanwhile.
         already_served = _panel_is_served(_tailscale_json("serve", "status"), hostname, port)
         serve = None
@@ -180,10 +188,12 @@ def _launch(root: Path, state: Path, working_folder: Path) -> int:
                 serve, "Tailscale Serve", timeout=60,
             )
         print(f"Agent Control is available at {origin}/\nPress Ctrl+C to stop.", flush=True)
-        while api.poll() is None and (serve is None or serve.poll() is None):
+        while api.poll() is None and worker.poll() is None and (serve is None or serve.poll() is None):
             time.sleep(0.25)
         if api.returncode is not None:
             raise RuntimeError(f"Agent Control API stopped with status {api.returncode}.")
+        if worker.returncode is not None:
+            raise RuntimeError(f"Agent Control worker stopped with status {worker.returncode}.")
         raise RuntimeError(f"Tailscale Serve stopped with status {serve.returncode}.")
 
 

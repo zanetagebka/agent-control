@@ -54,8 +54,12 @@ class CodexIsolationTests(unittest.TestCase):
 
     def test_scoped_runner_connects_proxy_and_selects_a_compatible_mount(self) -> None:
         run = self.make_run("compatibility", writable=False)
-        invocation = self.controller.agent_command(run["task_id"], agent="codex", run=run)["command"]
         with TemporaryDirectory(prefix="agc-fake-docker-") as directory:
+            attachments = Path(directory).resolve() / "attachments"
+            attachments.mkdir()
+            invocation = self.controller.agent_command(
+                run["task_id"], agent="codex", run=run, attachment_directory=attachments,
+            )["command"]
             docker = Path(directory) / "docker"
             docker.write_text("""#!/bin/sh
 case "$1 $2" in
@@ -81,6 +85,7 @@ esac
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f"target=/workspace,{mount_option},readonly", result.stdout)
+                    self.assertIn(f"source={attachments},target=/task-attachments,readonly,{mount_option}", result.stdout)
                     self.assertIn("HTTPS_PROXY=http://172.30.0.2:3128", result.stdout)
                     steps = result.stdout.splitlines()
                     self.assertLess(steps.index("connect network-id proxy-id"), steps.index("--init"))
@@ -89,9 +94,14 @@ esac
     def test_two_run_sandboxes_have_separate_mounts_and_session_data(self) -> None:
         writable = self.make_run("write", writable=True)
         readonly = self.make_run("read", writable=False)
+        attachments = self.controller.root / "probe-attachments"
+        attachments.mkdir()
+        (attachments / "note.txt").write_text("private task note\n", encoding="utf-8")
         invocations = [
-            self.controller.agent_command(run["task_id"], agent="codex", run=run)["command"]
-            for run in (writable, readonly)
+            self.controller.agent_command(
+                writable["task_id"], agent="codex", run=writable, attachment_directory=attachments,
+            )["command"],
+            self.controller.agent_command(readonly["task_id"], agent="codex", run=readonly)["command"],
         ]
         self.assertNotEqual(invocations[0][3], invocations[1][3])
 
@@ -113,8 +123,12 @@ esac
                     printf '%s' "$2" > "$HOME/.codex/probe"
                     if [ "$2" = 0 ]; then
                         touch write-probe
+                        test "$(cat /task-attachments/note.txt)" = "private task note"
+                        if touch /task-attachments/write-probe 2>/dev/null; then exit 1; fi
                     elif touch write-probe 2>/dev/null; then
                         exit 1
+                    else
+                        test ! -e /task-attachments/note.txt
                     fi
                     sleep 2
                     test "$(cat "$HOME/.codex/probe")" = "$2"

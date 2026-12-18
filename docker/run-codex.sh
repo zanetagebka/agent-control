@@ -1,10 +1,11 @@
 #!/bin/sh
 set -eu
 
-usage() { echo "Usage: $0 /absolute/path/to/worktree [--run-scope ID --worktree-access ro|rw] -- codex [arguments]" >&2; exit 64; }
+usage() { echo "Usage: $0 /absolute/path/to/worktree [--run-scope ID --worktree-access ro|rw [--attachments DIR]] -- codex [arguments]" >&2; exit 64; }
 [ "$#" -ge 3 ] || usage
 worktree=$1; shift
 scope=
+attachments=
 if [ "$1" = "--run-scope" ]; then
   [ "$#" -ge 6 ] && [ "$3" = "--worktree-access" ] || usage
   scope=$2
@@ -13,6 +14,12 @@ if [ "$1" = "--run-scope" ]; then
   [ "${#scope}" -eq 64 ] || usage
   case "$access" in ro|rw) ;; *) usage ;; esac
   shift 4
+  if [ "$1" = "--attachments" ]; then
+    [ "$#" -ge 4 ] && [ -d "$2" ] || usage
+    attachments=$(cd "$2" && pwd -P)
+    case "$attachments" in *','*|*'"'*) usage ;; esac
+    shift 2
+  fi
 fi
 [ "$#" -ge 2 ] && [ "$1" = "--" ] || usage
 shift
@@ -49,10 +56,11 @@ if [ -n "$scope" ]; then
   esac
   # Docker 25 renamed the option that excludes nested mounts.
   if [ "$docker_client_major" -lt 25 ]; then
-    workspace_mount="$workspace_mount,bind-nonrecursive=true"
+    bind_option="bind-nonrecursive=true"
   else
-    workspace_mount="$workspace_mount,bind-recursive=disabled"
+    bind_option="bind-recursive=disabled"
   fi
+  workspace_mount="$workspace_mount,$bind_option"
   if [ "$access" = ro ]; then workspace_mount="$workspace_mount,readonly"; fi
   worktree_key=$(printf '%s' "$worktree" | git hash-object --stdin)
   volume="agent-codex-run-$scope"
@@ -109,6 +117,9 @@ if [ -n "$scope" ]; then
   set -- --name "agent-codex-worktree-$worktree_key" --cidfile "$cidfile" --dns 127.0.0.1 \
     --mount "type=bind,source=$worktree/.git,target=/workspace/.git,readonly" \
     --mount "$workspace_mount" --workdir /workspace "$image" "$@"
+  if [ -n "$attachments" ]; then
+    set -- --mount "type=bind,source=$attachments,target=/task-attachments,readonly,$bind_option" "$@"
+  fi
 else
   docker run --rm --user root --mount "$session_mount" "$image" sh -c "mkdir -p /home/sandbox/.codex && chown -R $(id -u):$(id -g) /home/sandbox/.codex"
   set -- --mount "$workspace_mount" --workdir /workspace "$image" "$@"

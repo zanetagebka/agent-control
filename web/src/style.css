@@ -12,7 +12,7 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; min-width: 280px; min-height: 100dvh; }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 a { color: inherit; }
 button { cursor: pointer; }
 button:disabled { opacity: .65; cursor: default; }
@@ -38,7 +38,11 @@ p { color: var(--muted); line-height: 1.6; }
 .remember-session { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; cursor: pointer; }
 .remember-session input { width: 1.15rem; height: 1.15rem; margin: 0; accent-color: var(--accent); }
 label { font-weight: 600; }
-input { width: 100%; padding: .8rem; color: inherit; background: #101821; border: 1px solid #536a7b; border-radius: .55rem; }
+input, textarea { width: 100%; padding: .8rem; color: inherit; background: #101821; border: 1px solid #536a7b; border-radius: .55rem; }
+textarea { resize: vertical; }
+.new-task-form { display: grid; gap: .65rem; }
+.new-task-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; }
+.new-task-form small { color: var(--muted); }
 select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit; background: #101821; border: 1px solid #536a7b; border-radius: .55rem; }
 .back-link { display: inline-flex; align-items: center; min-height: 2.75rem; margin-bottom: .65rem; color: var(--accent); }
 .data-list { display: grid; gap: .55rem; margin: 0; padding: 0; list-style: none; }

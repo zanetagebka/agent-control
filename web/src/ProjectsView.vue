@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 
 import { readApi, statusLabel } from './read-api'
+import NewTaskForm from './NewTaskForm.vue'
 import TaskRunView from './TaskRunView.vue'
 
 type Project = { project_id: string; name: string }
@@ -23,6 +24,7 @@ const status = ref('')
 const loading = ref(false)
 const error = ref('')
 const refresh = ref(0)
+const creating = ref(false)
 const statuses = [
   'queued', 'planned', 'sandbox_ready', 'awaiting_approval',
   'sandbox_failed', 'changes_requested', 'accepted', 'merged', 'rejected',
@@ -31,6 +33,13 @@ const statuses = [
 function projectLink(id: string) {
   return `#projects/${encodeURIComponent(id)}`
 }
+
+function showCreated(taskId: string) {
+  creating.value = false
+  window.location.hash = `projects/${encodeURIComponent(props.projectId)}/tasks/${encodeURIComponent(taskId)}`
+}
+
+watch(() => [props.projectId, props.taskId], () => { creating.value = false })
 
 watch(
   () => [props.projectId, props.taskId, status.value, refresh.value] as const,
@@ -75,6 +84,10 @@ watch(
   <a v-else class="back-link" href="#projects/add">Add project</a>
   <section class="panel" :aria-busy="loading">
     <h2 v-if="projectId && project">{{ project.name }}</h2>
+    <template v-if="projectId && !taskId && project">
+      <NewTaskForm v-if="creating" :project-id="projectId" @cancel="creating = false" @created="showCreated" />
+      <button v-else class="primary-button" type="button" @click="creating = true">New task</button>
+    </template>
     <template v-if="projectId && !taskId && project">
       <label for="task-status">Task status</label>
       <select id="task-status" v-model="status">

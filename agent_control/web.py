@@ -20,6 +20,7 @@ from .web_events import MAX_EVENT_ID, resume_cursor, task_event_stream
 from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
 from .web_pwa import mount_pwa
 from .web_sessions import REMEMBERED_SESSION_SECONDS, SESSION_COOKIE, SESSION_SECONDS, LoginThrottled, OwnerSessions
+from .web_tasks import task_routes
 
 
 class LoginRequest(BaseModel):
@@ -66,6 +67,7 @@ def create_app(
     postgres_dsn: str | None = None,
     pwa_directory: Path | None = None,
     working_folder: str | Path | None = None,
+    host_id: str | None = None,
 ) -> FastAPI:
     parsed = urlsplit(origin)
     if (
@@ -199,7 +201,8 @@ def create_app(
         selected = [task for task in project.list() if status is None or task["status"] == status]
         current_runs = runs.latest_task_runs(project_id, [task["id"] for task in selected]) if runs else {}
         return {"tasks": [
-            _task_view(project_id, task, current_runs.get(task["id"])) for task in selected
+            _task_view(project_id, task, current_runs.get(task["id"]))
+            for task in selected if "submissionFingerprint" not in task or task["id"] in current_runs
         ]}
 
     def get_task(task_id: str):
@@ -304,6 +307,8 @@ def create_app(
         return task_event_stream(read_page, cursor)
 
     protected.include_router(agent_routes(postgres_dsn, require_origin, _failure))
+    if runs is not None and folders is not None and host_id:
+        protected.include_router(task_routes(runs, registry, folders, host_id, require_origin, _failure))
     api.include_router(protected)
     app.include_router(api)
     if pwa_directory is not None:
@@ -338,6 +343,7 @@ def main() -> None:
             postgres_dsn=dsn,
             pwa_directory=pwa if (pwa / "index.html").is_file() else None,
             working_folder=working_folder,
+            host_id=os.environ.get("AGC_HOST_ID"),
         )
     except (ValueError, OSError) as error:
         raise SystemExit(str(error)) from None

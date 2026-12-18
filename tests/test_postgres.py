@@ -109,6 +109,7 @@ class PostgresStoreTests(unittest.TestCase):
             "instruction": "Read the project README",
             "request_scope": "owner:start:project-a",
             "idempotency_key": "request-1",
+            "attachments": {"note.txt": b"attachment test"},
         }
 
         def enqueue(index: int):
@@ -131,6 +132,9 @@ class PostgresStoreTests(unittest.TestCase):
             changed = {**request, "instruction": "Read a different file"}
             with self.assertRaises(IdempotencyConflict):
                 self.store.enqueue_run("run-conflict", task_id="task-conflict", **changed)
+            changed_file = {**request, "attachments": {"note.txt": b"changed attachment"}}
+            with self.assertRaises(IdempotencyConflict):
+                self.store.enqueue_run("run-conflict", task_id="task-conflict", **changed_file)
 
             self.store.update_permissions("agent-a", 1, {"worktree_write": True})
             claims = [row for row in pool.map(claim, ("worker-1", "worker-2")) if row is not None]
@@ -142,6 +146,7 @@ class PostgresStoreTests(unittest.TestCase):
         self.assertIn(claimed["claimed_by"], {"worker-1", "worker-2"})
         self.assertEqual(claimed["permissions_version"], 1)
         self.assertEqual(claimed["permissions_snapshot"], {})
+        self.assertEqual(self.store.run_attachments(claimed["run_id"]), request["attachments"])
         self.assertIsNone(self.store.claim_next_run("mac-a", "worker-after-restart"))
         replay = self.store.enqueue_run("run-retry", task_id="task-retry", **request)
         self.assertEqual(replay["run_id"], first["run_id"])

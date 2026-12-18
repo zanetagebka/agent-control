@@ -25,6 +25,7 @@ let historyOpen = false
 let source: EventSource | undefined
 
 const summaries: Partial<Record<string, string>> = {
+  starting: 'The worker is preparing the sandbox. Complete Codex device sign-in on your Mac when prompted.',
   waiting_for_decision: 'The agent is waiting for your answer.',
   failed: 'The run failed.',
   outcome_unknown: 'The run outcome needs verification.',
@@ -109,8 +110,17 @@ function openHistory(event: Event) {
   else startEvents()
 }
 
-onMounted(() => void loadRun())
+let statusTimer: number | undefined
+onMounted(() => {
+  void loadRun()
+  statusTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible' && !runLoading.value && ['queued', 'starting', 'active'].includes(state.value)) {
+      void loadRun()
+    }
+  }, 3000)
+})
 onBeforeUnmount(() => {
+  window.clearInterval(statusTimer)
   historyOpen = false
   stopEvents()
 })

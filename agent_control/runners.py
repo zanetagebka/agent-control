@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Any, Callable
 
 from .paths import project_root
@@ -34,7 +35,8 @@ def normalize_agent(agent: str | None = None) -> str:
 
 
 def build_agent_invocation(
-    agent: str, worktree: str, args: list[str] | None = None, *, run: dict[str, Any] | None = None
+    agent: str, worktree: str, args: list[str] | None = None, *, run: dict[str, Any] | None = None,
+    attachment_directory: Path | None = None,
 ) -> dict[str, Any]:
     selected = normalize_agent(agent)
     raw_args = list(args or [])
@@ -60,6 +62,10 @@ def build_agent_invocation(
             raise ValueError("worktree_write must be a boolean")
         scope = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         isolation_args = ["--run-scope", scope, "--worktree-access", "rw" if write_access else "ro"]
+    if attachment_directory is not None:
+        if run is None:
+            raise ValueError("Attachments require an isolated run.")
+        isolation_args.extend(["--attachments", str(attachment_directory)])
     return {
         "agent": selected,
         "worktree": worktree,

@@ -62,11 +62,11 @@ Requesting changes (`agc fix ...` or `changes` + `resume`) keeps the exact same 
 
 ## Phone app
 
-The current web app supports owner sign-in, project registration, task and run inspection, and per-agent permissions. Start coding sessions, run checks, and approve merges through the CLI while the phone workflow is being built.
+The web app supports owner sign-in, project registration, task submission, task and run inspection, and per-agent permissions. Use the CLI to run verification checks and approve merges.
 
 ### Home
 
-**Home** shows whether the app can reach your Mac, the time of its last successful synchronization, and a **Check connection** button. If the connection drops, check Tailscale on both devices. A future task form will let you select a registered project and an agent, review the run permissions, and submit an instruction.
+**Home** shows whether the app can reach your Mac, the time of its last successful synchronization, and a **Check connection** button. If the connection drops, check Tailscale on both devices.
 
 ### Sessions
 
@@ -82,9 +82,13 @@ The current web app supports owner sign-in, project registration, task and run i
 
 Select a project to see its tasks and filter them by status. Open a task to see its status, last update, and latest managed run. Expand **Technical events** for the task's event history. Once you reach the end of the history, the open panel receives new events and updates the run status. If the connection drops, it resumes after the last received event. Projects registered with the local CLI share the same list. To make both interfaces see the same registry, run them with the same `AGENT_CONTROL_HOME`.
 
+Choose **New task** inside a project, enter a description, and optionally attach up to five files totaling 10 MiB. **Create task** queues a Codex run and opens its details. The worker creates a fresh worktree from the registered checkout's current commit and starts the isolated sandbox. Complete Codex device sign-in in the launcher's terminal on the Mac when prompted. The agent can read attachments at `/task-attachments`. The attachments are stored with the run and stay outside Git. Agent roles and provider selection are planned.
+
 ### Agents
 
 **Agents** shows the settings for each registered agent. **Write to the task worktree** defaults to off. Switch it on and select **Save permissions** to let that agent edit files in its assigned worktree on future managed runs. Unrestricted network access is unavailable. Each existing run keeps the permissions captured when it was created.
+
+The roadmap includes [role-based agent profiles](FUTURE_PLANS.md#role-based-agent-profiles), with custom profiles and a catalog for roles such as implementer, reviewer, and planner.
 
 ### Set up the phone app
 
@@ -100,7 +104,7 @@ On a personal device, select **Keep me signed in for 30 days** on the sign-in fo
 
 The launcher uses the database specified by `AGC_POSTGRES_DSN` when that variable is set. Keep using that setting to preserve access to your existing task history. Otherwise, the launcher uses the PostgreSQL server tools on your PATH or from Postgres.app to start a cluster at `.agent-control/web-postgres`. The cluster keeps its data between launches and listens only on a private Unix socket. If you set `AGENT_CONTROL_HOME`, the cluster lives under that directory.
 
-Keep the terminal open while using the app. **Ctrl+C** stops the API and any PostgreSQL or Tailscale Serve processes started by the launcher. If the Mac's Tailscale hostname already serves a preview or has Funnel enabled, the launcher stops and reports the conflict. It can reuse a matching private panel route.
+Keep the terminal open while using the app. The launcher starts the worker with the same database and host ID as the API. Start Docker and build the [Codex and proxy images](docker/README.md) before submitting tasks. Set `AGC_HERDR_CORE` to an absolute path to the Herdr Core executable if you want to view runs in Herdr. **Ctrl+C** stops the API, worker, and any PostgreSQL or Tailscale Serve processes started by the launcher. If the Mac's Tailscale hostname already serves a preview or has Funnel enabled, the launcher stops and reports the conflict. It can reuse a matching private panel route.
 
 <details>
 <summary>Manual setup</summary>
@@ -120,11 +124,12 @@ In the terminal you use to run the API, set the exact HTTPS origin assigned to t
 export AGC_WEB_ORIGIN='https://agent-control.example.ts.net'
 export AGC_POSTGRES_DSN='postgresql://127.0.0.1:5432/agent_control'
 export ENV_WORKING_FOLDER="$HOME/development"
+export AGC_HOST_ID='my-mac'
 .venv/bin/python -m agent_control.web_password
 .venv/bin/python -m agent_control.web
 ```
 
-The API applies the database migrations at startup and listens on `127.0.0.1:8765`. On the panel's hostname, check the existing Tailscale mappings and configure a private HTTPS proxy to the API.
+The API applies the database migrations at startup and listens on `127.0.0.1:8765`. For manual startup, run `.venv/bin/python -m agent_control.worker work` in another terminal with the same `AGC_POSTGRES_DSN`, `AGC_HOST_ID`, and `ENV_WORKING_FOLDER` to process submitted tasks. On the panel's hostname, check the existing Tailscale mappings and configure a private HTTPS proxy to the API.
 
 ```sh
 tailscale serve status
@@ -137,7 +142,7 @@ Open `AGC_WEB_ORIGIN` in Safari on the iPhone. Sign in with the password you set
 
 ### Run a managed task from the Mac
 
-The local worker pilot uses an existing PostgreSQL database and the [Codex and proxy images](docker/README.md). To see runs in the app, share the same database and controller state.
+Use this standalone workflow to queue a CLI task in an existing PostgreSQL database. The selected project must be inside `ENV_WORKING_FOLDER`. To show its run in the phone app, share `AGC_POSTGRES_DSN` and `AGENT_CONTROL_HOME`. To let the web launcher process it, share `AGC_HOST_ID` and skip the standalone `work` command below. Run one worker per controller directory.
 
 ```sh
 export AGC_POSTGRES_DSN='postgresql://127.0.0.1:5432/agent_control'

@@ -6,7 +6,9 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import sleep
 from uuid import uuid4
 
@@ -15,6 +17,7 @@ from .paths import controller_home, ensure_inside
 from .project_folders import ProjectFolders
 from .projects import ProjectRegistry
 from .runners import MANAGED_AGENT_ADAPTER, WORKTREE_WRITE_DEFAULT
+from .task_attachments import attachment_name
 
 
 def enqueue_task(
@@ -23,6 +26,8 @@ def enqueue_task(
     task = registry.get_approved(project_id, folders).get(task_id)
     if task["agent"] != MANAGED_AGENT_ADAPTER:
         raise ValueError("The task must be assigned to Codex.")
+    if "submissionFingerprint" in task:
+        raise ValueError("This task was submitted from the phone app. Retry the original submission there.")
     run = store.enqueue_run(
         f"run-{uuid4().hex}",
         agent_id=MANAGED_AGENT_ADAPTER,
@@ -56,14 +61,26 @@ def process_next_run(
         if run["agent_id"] != MANAGED_AGENT_ADAPTER:
             raise ValueError("This worker supports the registered Codex agent.")
         project = registry.get_approved(run["project_id"], folders)
-        with project.managed_worktree(task_id, MANAGED_AGENT_ADAPTER):
+        with ExitStack() as stack:
+            stack.enter_context(project.managed_worktree(task_id, MANAGED_AGENT_ADAPTER))
+            uploads = None
+            prompt = project.agent_prompt(run["instruction"])
+            if (run.get("request_scope") or "").startswith("owner:submit:"):
+                files = store.run_attachments(run_id)
+                if files:
+                    uploads = Path(stack.enter_context(TemporaryDirectory(prefix="agc-attachments-"))).resolve()
+                    for name, content in files.items():
+                        with (uploads / attachment_name(name)).open("xb") as file:
+                            file.write(content)
+                    prompt += "\n\nRead-only task attachments are available in /task-attachments."
             write_access = run["permissions_snapshot"].get("worktree_write", WORKTREE_WRITE_DEFAULT)
             execution = project.agent_command(
                 task_id,
                 run=run,
+                attachment_directory=uploads,
                 args=[
                     "exec", "--sandbox", "workspace-write" if write_access else "read-only",
-                    "--skip-git-repo-check", "--", project.agent_prompt(run["instruction"]),
+                    "--skip-git-repo-check", "--", prompt,
                 ],
             )
             login = project.agent_command(task_id, run=run, args=["login", "--device-auth"])
