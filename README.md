@@ -88,7 +88,22 @@ Select a project to see its tasks and filter them by status. Open a task to see 
 
 ### Set up the phone app
 
-Use Python 3.11 or newer, a running PostgreSQL database for Agent Control, and Node.js 22.12 or newer on the Mac. Connect both the Mac and iPhone to your private Tailscale network. From the repository root, build the frontend and install the optional web dependencies.
+On the Mac, have Python 3.11 or newer, Node.js 22.12 or newer, and the Tailscale CLI available. Connect both the Mac and iPhone to your private tailnet with HTTPS enabled. From the repository root, run:
+
+```sh
+ENV_WORKING_FOLDER="$HOME/development" ./bin/agc-web
+```
+
+Choose the absolute directory you want **Projects → Add project** to browse. The launcher installs missing web dependencies, builds the PWA, and asks for a password on the first launch. Open the HTTPS address it prints in Safari on the iPhone and sign in.
+
+The launcher uses the database specified by `AGC_POSTGRES_DSN` when that variable is set. Keep using that setting to preserve access to your existing task history. Otherwise, the launcher uses the PostgreSQL server tools on your PATH or from Postgres.app to start a cluster at `.agent-control/web-postgres`. The cluster keeps its data between launches and listens only on a private Unix socket. If you set `AGENT_CONTROL_HOME`, the cluster lives under that directory.
+
+Keep the terminal open while using the app. **Ctrl+C** stops the API and any PostgreSQL or Tailscale Serve processes started by the launcher. If the Mac's Tailscale hostname already serves a preview or has Funnel enabled, the launcher stops and reports the conflict. It can reuse a matching private panel route.
+
+<details>
+<summary>Manual setup</summary>
+
+To start the services individually with an existing PostgreSQL database, build the frontend and install the optional web dependencies from the repository root.
 
 ```sh
 python3 -m venv .venv
@@ -115,6 +130,8 @@ tailscale serve --bg --https=443 http://127.0.0.1:8765
 ```
 
 Open `AGC_WEB_ORIGIN` in Safari on the iPhone. Sign in with the password you set on the Mac, then open **Projects → Add project**.
+
+</details>
 
 ### Web security rules
 

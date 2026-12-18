@@ -14,6 +14,7 @@ All notable changes to Agent Control are documented here. This project follows [
 - Added run status summaries and a collapsible, paginated task event history.
 - Added a project picker confined to the host directory configured through `ENV_WORKING_FOLDER`.
 - Added a repository guide for agents and a `VERSION` file used by Python package builds.
+- Added `bin/agc-web` to build the phone app and run the API, PostgreSQL, and private Tailscale Serve from one terminal.
 
 ### Changed
 

@@ -15,3 +15,9 @@ Each adapter should declare the capabilities it supports, such as starting and s
 ## Project-scoped skills
 
 Load project skills from the selected project's worktree, for example from its `.agents/skills` directory. The host folder used to browse and register repos grants browsing to the owner. Each run should see only its own project's skills. Verify the boundary with two projects, a host-installed skill, and a symlink pointing outside the assigned worktree.
+
+## Configurable agent workflows
+
+Let the owner define a workflow when starting a task from an agent's screen. For example, the owner can ask the selected agent to implement a task and choose a second agent to review the result. Show the stages and the assigned agents before the run starts.
+
+When implementation succeeds, Agent Control starts the review automatically and gives the reviewer the task description, the exact revision and diff, and any available test results. The reviewer gets a separate sandbox and its own saved permissions. The task view shows the status of each stage and the review findings. If implementation fails or is stopped, the workflow pauses before review. Retrying the handoff should create at most one review run for the same implementation result. The owner still approves any merge.
