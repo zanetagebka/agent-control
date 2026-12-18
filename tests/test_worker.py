@@ -1,4 +1,5 @@
 import subprocess
+import signal
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,7 +7,7 @@ from unittest.mock import Mock, call, patch
 
 from agent_control.project_folders import ProjectFolders
 from agent_control.projects import ProjectRegistry
-from agent_control.worker import enqueue_task, process_next_run, retry_task_setup
+from agent_control.worker import _run_command, enqueue_task, process_next_run, retry_task_setup
 
 
 class WorkerTests(unittest.TestCase):
@@ -33,6 +34,7 @@ class WorkerTests(unittest.TestCase):
             "agent_id": "codex", "instruction": "Read the task files", "permissions_snapshot": {},
         }
         self.store.claim_next_run.return_value = self.claim
+        self.store.setup_stop_requested.return_value = False
 
     def process(self, *, herdr=None):
         return process_next_run(self.store, self.registry, self.folders, "mac-a", "worker-a", herdr=herdr)
@@ -65,6 +67,25 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(self.process())
         execute.assert_called_once()
         self.store.set_claimed_run_state.assert_called_once_with("run-one", "worker-a", "failed")
+
+    @patch("agent_control.worker._run_command", return_value=None)
+    def test_canceling_device_sign_in_never_launches_the_agent(self, execute) -> None:
+        self.assertTrue(self.process())
+        execute.assert_called_once()
+        self.assertTrue(callable(execute.call_args.kwargs["cancelled"]))
+        self.store.finish_setup_stop.assert_called_once_with("run-one")
+        self.store.set_claimed_run_state.assert_not_called()
+
+    @patch("agent_control.worker.os.killpg")
+    @patch("agent_control.worker.subprocess.Popen")
+    def test_device_login_stops_its_process_group_when_canceled(self, popen, killpg) -> None:
+        child = popen.return_value
+        child.pid = 123
+        child.poll.return_value = None
+        self.assertIsNone(_run_command(["login-probe"], cancelled=Mock(side_effect=[False, True])))
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+        killpg.assert_called_once_with(123, signal.SIGTERM)
+        child.wait.assert_called_once_with(timeout=5)
 
     @patch("agent_control.worker._run_command", return_value=0)
     @patch("agent_control.worker.run_in_herdr")
@@ -130,7 +151,7 @@ class WorkerTests(unittest.TestCase):
         self.store.run_attachments.return_value = {"note.txt": b"attachment"}
         mounted = []
 
-        def verify(command):
+        def verify(command, **_options):
             if command[-2:] == ["login", "--device-auth"]:
                 self.assertNotIn("--attachments", command)
             else:
@@ -147,7 +168,7 @@ class WorkerTests(unittest.TestCase):
 
     @patch("agent_control.worker._run_command")
     def test_saves_only_the_managed_final_reply(self, execute) -> None:
-        def verify(command):
+        def verify(command, **_options):
             if command[-2:] != ["login", "--device-auth"]:
                 path = Path(command[command.index("--reply-file") + 1])
                 path.write_bytes(b"Read the file.\x00")

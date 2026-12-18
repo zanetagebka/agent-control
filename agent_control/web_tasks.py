@@ -137,8 +137,7 @@ def task_routes(store, registry, folders, host_id, require_origin, failure) -> A
         project_id, _, local_id = task_id.partition(":")
         try:
             project = registry.get(project_id)
-            if store.task_has_live_run(project_id, local_id):
-                raise RuntimeError("Wait for the current run to finish before closing or deleting this task.")
+            store.request_task_setup_stop(project_id, local_id)
             with project.locked_task(local_id):
                 with store.cancel_pending_task_runs(project_id, local_id):
                     project.archive_task(local_id, delete=delete)

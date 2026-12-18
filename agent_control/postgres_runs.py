@@ -147,30 +147,52 @@ class PostgresRunStore:
                 "SELECT file_name, content FROM run_attachments WHERE run_id = %s ORDER BY file_name", (run_id,)
             ))
 
-    def task_has_live_run(self, project_id: str, task_id: str) -> bool:
+    @staticmethod
+    def _pending_task_runs(connection, project_id: str, task_id: str):
+        return connection.execute(
+            """
+            SELECT run_id, state FROM runs
+            WHERE project_id = %s AND task_id = %s AND state = ANY(%s)
+            ORDER BY run_id FOR UPDATE
+            """,
+            (project_id, task_id, ["queued", *LIVE_RUN_STATES]),
+        ).fetchall()
+
+    def request_task_setup_stop(self, project_id: str, task_id: str) -> None:
+        """Ask the current worker to release the sandbox during setup."""
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            pending = self._pending_task_runs(connection, project_id, task_id)
+            if any(run["state"] in {"active", "waiting_for_decision"} for run in pending):
+                raise RuntimeError("Wait for the current run to finish before closing or deleting this task.")
+            for run in pending:
+                if run["state"] == "starting":
+                    self._change_setup_state(connection, run["run_id"], "starting", "stop_requested")
+
+    def setup_stop_requested(self, run_id: str, worker_id: str) -> bool:
         with psycopg.connect(self.dsn) as connection:
-            return connection.execute(
-                """
-                SELECT EXISTS (
-                    SELECT 1 FROM runs WHERE project_id = %s AND task_id = %s AND state = ANY(%s)
-                )
-                """,
-                (project_id, task_id, list(LIVE_RUN_STATES)),
-            ).fetchone()[0]
+            row = connection.execute(
+                "SELECT state FROM runs WHERE run_id = %s AND claimed_by = %s", (run_id, worker_id),
+            ).fetchone()
+            return row is not None and row[0] in {"stop_requested", "stopped"}
+
+    def finish_setup_stop(self, run_id: str) -> None:
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            self._change_setup_state(connection, run_id, "stop_requested", "stopped")
+
+    def _change_setup_state(self, connection, run_id: str, previous: str, state: str) -> None:
+        run = connection.execute(
+            "UPDATE runs SET state = %s WHERE run_id = %s AND state = %s RETURNING *",
+            (state, run_id, previous),
+        ).fetchone()
+        if run is not None:
+            self._record_run_state(connection, run)
 
     @contextmanager
     def cancel_pending_task_runs(self, project_id: str, task_id: str):
-        """Stop queued runs while holding their row locks during task archival."""
+        """Stop unstarted runs while holding their row locks during task archival."""
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
-            pending = connection.execute(
-                """
-                SELECT run_id, state FROM runs
-                WHERE project_id = %s AND task_id = %s AND state = ANY(%s)
-                ORDER BY run_id FOR UPDATE
-                """,
-                (project_id, task_id, ["queued", *LIVE_RUN_STATES]),
-            ).fetchall()
-            if any(run["state"] != "queued" for run in pending):
+            pending = self._pending_task_runs(connection, project_id, task_id)
+            if any(run["state"] not in {"queued", "stop_requested"} for run in pending):
                 raise RuntimeError("Wait for the current run to finish before closing or deleting this task.")
             if pending:
                 stopped = connection.execute(
@@ -236,8 +258,9 @@ class PostgresRunStore:
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             interrupted = connection.execute(
                 """
-                UPDATE runs SET state = 'outcome_unknown'
-                WHERE host_id = %s AND state IN ('starting', 'active')
+                UPDATE runs
+                SET state = CASE WHEN state = 'stop_requested' THEN 'stopped' ELSE 'outcome_unknown' END
+                WHERE host_id = %s AND state IN ('starting', 'active', 'stop_requested')
                 RETURNING *
                 """,
                 (host_id,),

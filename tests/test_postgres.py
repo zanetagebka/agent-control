@@ -163,11 +163,19 @@ class PostgresStoreTests(unittest.TestCase):
                 instruction="Read the README", request_scope="owner:start:project-a", idempotency_key=run_id,
             )
         self.assertEqual(store.claim_next_run("mac-a", "worker-a")["run_id"], "live")
-        self.assertTrue(store.task_has_live_run("project-a", "one"))
+        store.set_claimed_run_state("live", "worker-a", "active")
+        with self.assertRaises(RuntimeError):
+            store.request_task_setup_stop("project-a", "one")
         with self.assertRaises(RuntimeError), store.cancel_pending_task_runs("project-a", "one"):
             self.fail("A claimed run must block closing the task.")
         self.assertEqual(store.get_run("queued")["state"], "queued")
         store.set_claimed_run_state("live", "worker-a", "failed")
+        store.claim_next_run("mac-a", "worker-a")
+        store.request_task_setup_stop("project-a", "one")
+        self.assertTrue(store.setup_stop_requested("queued", "worker-a"))
+        with self.assertRaises(RuntimeError):
+            store.set_claimed_run_state("queued", "worker-a", "active")
+        store.finish_setup_stop("queued")
         with store.cancel_pending_task_runs("project-a", "one"):
             pass
         self.assertEqual(store.get_run("queued")["state"], "stopped")
@@ -279,7 +287,7 @@ class PostgresStoreTests(unittest.TestCase):
                     invocation["command"] = [*command[:command.index("--") + 1], *probe]
                 return invocation
 
-            def run_without_login(command):
+            def run_without_login(command, **_options):
                 payload = command[command.index("--") + 1:]
                 if payload == ["codex", "login", "--device-auth"]:
                     return 0

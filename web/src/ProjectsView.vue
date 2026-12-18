@@ -90,7 +90,7 @@ async function changeTask(action: 'close' | 'delete' | 'reopen') {
   try {
     const path = `tasks/${encodeURIComponent(taskId)}`
     const remove = action === 'delete'
-    const response = await request(remove ? path : `${path}/${action}`, { method: remove ? 'DELETE' : 'POST' })
+    const response = await request(remove ? path : `${path}/${action}`, { method: remove ? 'DELETE' : 'POST' }, 20_000)
     if (response.status === 401) void session.synchronize()
     if (!response.ok) {
       const result = await response.json().catch(() => undefined)

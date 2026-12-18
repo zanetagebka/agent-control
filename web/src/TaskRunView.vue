@@ -31,6 +31,7 @@ let source: EventSource | undefined
 
 const summaries: Partial<Record<string, string>> = {
   starting: 'The worker is preparing the sandbox. Complete Codex device sign-in on your Mac when prompted.',
+  stop_requested: 'The worker is stopping sandbox setup.',
   waiting_for_decision: 'The agent is waiting for your answer.',
   failed: 'The run failed.',
   outcome_unknown: 'The run outcome needs verification.',
@@ -95,6 +96,9 @@ function startEvents() {
   const url = `/api/v1/tasks/${encodeURIComponent(props.taskId)}/events/stream?after=${cursor}`
   const stream = new EventSource(url)
   source = stream
+  stream.onopen = () => {
+    if (source === stream && !runLoading.value) void loadRun()
+  }
   stream.onmessage = ({ data }: MessageEvent<string>) => {
     if (source !== stream) return
     const event = JSON.parse(data) as TaskEvent
@@ -143,10 +147,13 @@ let statusTimer: number | undefined
 onMounted(() => {
   void loadRun()
   statusTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible' && !runLoading.value && ['queued', 'starting', 'active'].includes(state.value)) {
+    if (
+      document.visibilityState === 'visible' && !runLoading.value && source?.readyState !== EventSource.OPEN
+      && ['queued', 'starting', 'active', 'stop_requested'].includes(state.value)
+    ) {
       void loadRun()
     }
-  }, 3000)
+  }, 5000)
 })
 onBeforeUnmount(() => {
   window.clearInterval(statusTimer)

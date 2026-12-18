@@ -88,7 +88,7 @@ Open an existing queued Codex task and choose **Start task** if it has no manage
 
 The **Conversation** section shows the Codex reply from a completed managed run. Follow-up messages remain available in an interactive CLI session.
 
-Use **Close task** to preserve the task and its history under the **Closed** status. **Delete task** removes it from the project view after confirmation. The Mac retains existing worktrees and run history. Either action cancels a queued run. Wait for an active run to finish before archiving its task.
+Use **Close task** to preserve the task and its history under the **Closed** status. **Delete task** removes it from the project view after confirmation. The Mac retains existing worktrees and run history. Either action cancels a queued run or a run waiting for device sign-in. Wait for an active run to finish before archiving its task.
 
 Open a closed task and choose **Reopen task** to restore its previous status and history. Restart a stopped run explicitly.
 

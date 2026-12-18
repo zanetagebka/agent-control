@@ -4,9 +4,10 @@ import argparse
 import fcntl
 import json
 import os
+import signal
 import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import sleep
@@ -79,8 +80,30 @@ def retry_task_setup(
         )
 
 
-def _run_command(command: list[str]) -> int:
-    return subprocess.run(command, stdin=subprocess.DEVNULL, check=False).returncode
+def _run_command(command: list[str], *, cancelled=None) -> int | None:
+    if cancelled is None:
+        return subprocess.run(command, stdin=subprocess.DEVNULL, check=False).returncode
+    if cancelled():
+        return None
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        while True:
+            if cancelled():
+                return None
+            try:
+                return child.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        if child.poll() is None:
+            with suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGTERM)
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
 
 
 def process_next_run(
@@ -94,6 +117,10 @@ def process_next_run(
     task_id = run["task_id"]
     started = False
     reply = ""
+
+    def cancelled():
+        return store.setup_stop_requested(run_id, worker_id)
+
     try:
         if run["agent_id"] != MANAGED_AGENT_ADAPTER:
             raise ValueError("This worker supports the registered Codex agent.")
@@ -126,7 +153,11 @@ def process_next_run(
             )
             login = project.agent_command(task_id, run=run, args=["login", "--device-auth"])
             print(f"{run_id} requires Codex device sign-in for its isolated sandbox.", flush=True)
-            if _run_command(login["command"]) != 0:
+            login_exit = _run_command(login["command"], cancelled=cancelled)
+            if login_exit is None or cancelled():
+                store.finish_setup_stop(run_id)
+                return True
+            if login_exit != 0:
                 raise RuntimeError("Codex device sign-in failed.")
             store.set_claimed_run_state(run_id, worker_id, "active")
             started = True
@@ -145,6 +176,9 @@ def process_next_run(
                 except OSError as error:
                     print(f"{run_id}: Could not read the Codex reply: {error}", file=sys.stderr, flush=True)
     except (KeyError, OSError, RuntimeError, ValueError) as error:
+        if not started and cancelled():
+            store.finish_setup_stop(run_id)
+            return True
         print(f"{run_id}: {error}", file=sys.stderr, flush=True)
         store.set_claimed_run_state(run_id, worker_id, "outcome_unknown" if started else "failed")
     else:

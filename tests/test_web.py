@@ -415,7 +415,8 @@ class WebReadApiTests(unittest.TestCase):
         with (
             TestClient(app, base_url=ORIGIN) as client,
             patch("agent_control.postgres_runs.PostgresRunStore.latest_task_runs", return_value={}),
-            patch("agent_control.postgres_runs.PostgresRunStore.task_has_live_run", side_effect=[True, False, False]),
+            patch("agent_control.postgres_runs.PostgresRunStore.request_task_setup_stop",
+                  side_effect=[RuntimeError("A run is active."), None, None]),
             patch("agent_control.postgres_runs.PostgresRunStore.cancel_pending_task_runs") as cancel,
         ):
             self.assertEqual(client.delete(path, headers=origin).status_code, 401)
