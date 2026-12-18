@@ -57,6 +57,7 @@ def _task_view(project_id: str, task: dict, run_id: str | None, *, can_enqueue: 
         "status": task["status"],
         "run_id": run_id,
         "updated_at": task["updatedAt"],
+        "can_manage": can_enqueue,
         "can_start": (
             can_enqueue and run_id is None and task.get("agent") == MANAGED_AGENT_ADAPTER
             and task["status"] in {"queued", "planned"} and "submissionFingerprint" not in task
@@ -219,7 +220,7 @@ def create_app(
             task = registry.get(project_id).get(local_id)
         except (KeyError, ValueError):
             raise _failure(404, "task_not_found", "Task not found") from None
-        if task["id"] != local_id:
+        if task["id"] != local_id or task["status"] == "deleted":
             raise _failure(404, "task_not_found", "Task not found")
         return project_id, task
 
@@ -241,7 +242,7 @@ def create_app(
             task = registry.get(project_id).get(task_id)
         except (KeyError, ValueError):
             raise _failure(404, "run_not_found", "Run not found") from None
-        if task["id"] != task_id:
+        if task["id"] != task_id or task["status"] == "deleted":
             raise _failure(404, "run_not_found", "Run not found")
         return {
             "run_id": run_id,

@@ -7,7 +7,7 @@ import json
 import re
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 
@@ -78,11 +78,14 @@ def task_routes(store, registry, folders, host_id, require_origin, failure) -> A
         fingerprint = sha256(json.dumps(content).encode()).hexdigest()
         try:
             project.create(description, agent=MANAGED_AGENT_ADAPTER, submission=(task_id, fingerprint))
-            run = store.enqueue_run(
-                f"run-{uuid4().hex}", agent_id=MANAGED_AGENT_ADAPTER,
-                project_id=project_id, task_id=task_id, host_id=host_id, instruction=description,
-                request_scope=f"owner:submit:{project_id}", idempotency_key=key, attachments=files,
-            )
+            with project.locked_task(task_id) as task:
+                if task["status"] in {"closed", "deleted"}:
+                    raise failure(409, "task_archived", "This task has already been archived.")
+                run = store.enqueue_run(
+                    f"run-{uuid4().hex}", agent_id=MANAGED_AGENT_ADAPTER,
+                    project_id=project_id, task_id=task_id, host_id=host_id, instruction=description,
+                    request_scope=f"owner:submit:{project_id}", idempotency_key=key, attachments=files,
+                )
         except (ValueError, IdempotencyConflict):
             raise failure(409, "idempotency_conflict", "This request key has already been used with different task data.") from None
         except KeyError:
@@ -116,5 +119,28 @@ def task_routes(store, registry, folders, host_id, require_origin, failure) -> A
         except RuntimeError as error:
             raise failure(409, "task_not_ready", str(error)) from None
         return {"task_id": task_id, "run_id": run["run_id"], "state": run["state"]}
+
+    def archive(task_id: str, *, delete: bool):
+        project_id, _, local_id = task_id.partition(":")
+        try:
+            project = registry.get(project_id)
+            if store.task_has_live_run(project_id, local_id):
+                raise RuntimeError("Wait for the current run to finish before closing or deleting this task.")
+            with project.locked_task(local_id):
+                with store.cancel_pending_task_runs(project_id, local_id):
+                    project.archive_task(local_id, delete=delete)
+        except KeyError:
+            raise failure(404, "task_not_found", "Task not found.") from None
+        except RuntimeError as error:
+            raise failure(409, "task_busy", str(error)) from None
+        return Response(status_code=204)
+
+    @router.post("/tasks/{task_id}/close", status_code=204, dependencies=[Depends(require_origin)])
+    def close_task(task_id: str):
+        return archive(task_id, delete=False)
+
+    @router.delete("/tasks/{task_id}", status_code=204, dependencies=[Depends(require_origin)])
+    def delete_task(task_id: str):
+        return archive(task_id, delete=True)
 
     return router

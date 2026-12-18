@@ -13,6 +13,8 @@ from .postgres_events import append_event
 class IdempotencyConflict(Exception):
     """The same request key was already used with a different intent."""
 
+LIVE_RUN_STATES = ("starting", "active", "waiting_for_decision", "stop_requested")
+
 
 class PostgresRunStore:
     def __init__(self, dsn: str) -> None:
@@ -144,6 +146,40 @@ class PostgresRunStore:
             return dict(connection.execute(
                 "SELECT file_name, content FROM run_attachments WHERE run_id = %s ORDER BY file_name", (run_id,)
             ))
+
+    def task_has_live_run(self, project_id: str, task_id: str) -> bool:
+        with psycopg.connect(self.dsn) as connection:
+            return connection.execute(
+                """
+                SELECT EXISTS (
+                    SELECT 1 FROM runs WHERE project_id = %s AND task_id = %s AND state = ANY(%s)
+                )
+                """,
+                (project_id, task_id, list(LIVE_RUN_STATES)),
+            ).fetchone()[0]
+
+    @contextmanager
+    def cancel_pending_task_runs(self, project_id: str, task_id: str):
+        """Stop queued runs while holding their row locks during task archival."""
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            pending = connection.execute(
+                """
+                SELECT run_id, state FROM runs
+                WHERE project_id = %s AND task_id = %s AND state = ANY(%s)
+                ORDER BY run_id FOR UPDATE
+                """,
+                (project_id, task_id, ["queued", *LIVE_RUN_STATES]),
+            ).fetchall()
+            if any(run["state"] != "queued" for run in pending):
+                raise RuntimeError("Wait for the current run to finish before closing or deleting this task.")
+            if pending:
+                stopped = connection.execute(
+                    "UPDATE runs SET state = 'stopped' WHERE run_id = ANY(%s) RETURNING *",
+                    ([run["run_id"] for run in pending],),
+                )
+                for run in stopped:
+                    self._record_run_state(connection, run)
+            yield
 
     def claim_next_run(self, host_id: str, worker_id: str):
         """Move one run on this host from queued to starting and record its owner."""

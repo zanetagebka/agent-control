@@ -91,6 +91,22 @@ class ControllerTests(unittest.TestCase):
         approved = controller.approve(created["id"])
         self.assertEqual(approved["status"], "accepted")
 
+    def test_archived_worktree_survives_cleanup(self) -> None:
+        controller, _, _ = self.make_fixture()
+        controller.attach_repository(self.make_repository())
+        task = controller.start_task("Keep this worktree")
+        worktree = Path(task["worktree"])
+        change = worktree / "draft.txt"
+        change.write_text("Unsaved work\n", encoding="utf-8")
+
+        controller.archive_task(task["id"])
+        self.assertIsNone(controller.current_active_task())
+        self.assertEqual(controller.list()[0]["status"], "closed")
+        controller.archive_task(task["id"], delete=True)
+        controller.cleanup_finished()
+        self.assertEqual(controller.list(), [])
+        self.assertEqual(change.read_text(encoding="utf-8"), "Unsaved work\n")
+
     def test_setup_detects_and_persists_project_test_and_preview_configuration(self) -> None:
         controller, _, _ = self.make_fixture()
         repo = self.make_repository()

@@ -400,6 +400,38 @@ class WebReadApiTests(unittest.TestCase):
             enqueue.assert_called_once()
 
     @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
+    def test_closes_and_removes_task_without_hiding_an_active_run(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from agent_control.web import create_app
+
+        project_id = self.project_ids["project-a"]
+        path = f"/api/v1/tasks/{project_id}:task-0001"
+        origin = {"Origin": ORIGIN}
+        app = create_app(
+            self.state, origin=ORIGIN, password_hash=PASSWORD_HASH, postgres_dsn="unused",
+            working_folder=self.state.parent, host_id="mac-a",
+        )
+        with (
+            TestClient(app, base_url=ORIGIN) as client,
+            patch("agent_control.postgres_runs.PostgresRunStore.latest_task_runs", return_value={}),
+            patch("agent_control.postgres_runs.PostgresRunStore.task_has_live_run", side_effect=[True, False, False]),
+            patch("agent_control.postgres_runs.PostgresRunStore.cancel_pending_task_runs") as cancel,
+        ):
+            self.assertEqual(client.delete(path, headers=origin).status_code, 401)
+            self.assertEqual(client.post("/api/v1/session", headers=origin, json={"password": PASSWORD}).status_code, 200)
+            self.assertEqual(client.delete(path).status_code, 403)
+            self.assertEqual(client.post(f"{path}/close", headers=origin).status_code, 409)
+            self.assertEqual(client.get(path).json()["status"], "queued")
+            cancel.assert_not_called()
+            self.assertEqual(client.post(f"{path}/close", headers=origin).status_code, 204)
+            self.assertEqual(client.get(path).json()["status"], "closed")
+            self.assertEqual(client.delete(path, headers=origin).status_code, 204)
+            self.assertEqual(client.get(path).status_code, 404)
+            self.assertEqual(client.get(f"/api/v1/projects/{project_id}/tasks").json()["tasks"], [])
+            cancel.assert_called_with(project_id, "task-0001")
+
+    @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
     def test_submits_a_task_with_attachments_and_retries_the_same_draft(self) -> None:
         from fastapi.testclient import TestClient
         from psycopg import OperationalError

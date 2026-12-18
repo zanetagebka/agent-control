@@ -46,6 +46,7 @@ ACTIVE_STATUSES = (
     "sandbox_failed",
     "changes_requested",
 )
+ARCHIVED_STATUSES = ("closed", "deleted")
 
 AGENT_RESPONSE_LANGUAGE = (
     "Communicate in English only, including progress updates and the final summary, "
@@ -125,7 +126,7 @@ class Controller:
         return self._find_task(state, task_id)
 
     def list(self) -> list[dict[str, Any]]:
-        return self.load()["tasks"]
+        return [task for task in self.load()["tasks"] if task["status"] != "deleted"]
 
     @_serialize_state
     def setup_project(
@@ -206,7 +207,7 @@ class Controller:
     def summarize_tasks(self) -> list[dict[str, Any]]:
         state = self.load()
         repo = state.get("repository")
-        tasks = state.get("tasks", [])
+        tasks = [task for task in state.get("tasks", []) if task["status"] != "deleted"]
         active = self._current_active_task(state)
         active_id = active["id"] if active else None
         summaries: list[dict[str, Any]] = []
@@ -727,6 +728,23 @@ class Controller:
                 raise KeyError(task_id)
             yield task
 
+    @_serialize_state
+    def archive_task(self, task_id: str, *, delete: bool = False) -> None:
+        state = self.load()
+        task = self._find_task(state, task_id)
+        status = "deleted" if delete else "closed"
+        if task["status"] == status:
+            return
+        if task["status"] == "deleted":
+            raise KeyError(task_id)
+        task["status"] = status
+        task["updatedAt"] = utc_now()
+        message = "Task removed from the project list." if delete else "Task closed."
+        task["events"].append({"at": task["updatedAt"], "type": status, "message": message})
+        if state.get("activeTaskId") == task_id:
+            state["activeTaskId"] = None
+        self.save(state)
+
     def launch(
         self,
         task_id: str,
@@ -914,6 +932,9 @@ class Controller:
         state = self.load()
         repository = state.get("repository")
         active_ids = {t["id"] for t in state["tasks"] if t["status"] in ACTIVE_STATUSES}
+        retained_ids = active_ids | {
+            t["id"] for t in state["tasks"] if t["status"] in ARCHIVED_STATUSES and t.get("worktree")
+        }
         if state.get("activeTaskId") and state["activeTaskId"] not in active_ids:
             state["activeTaskId"] = None
         has_active_codex = any(t.get("agent") == "codex" for t in state["tasks"] if t["id"] in active_ids)
@@ -921,7 +942,7 @@ class Controller:
         cleaned_worktrees: list[str] = []
         cleaned_branches: list[str] = []
         for entry in state["tasks"]:
-            if entry["status"] in ACTIVE_STATUSES:
+            if entry["id"] in retained_ids:
                 continue
             if entry.get("worktree") or entry.get("branch"):
                 res = self._cleanup_task_resources(
@@ -936,7 +957,7 @@ class Controller:
                     cleaned_branches.append(entry["id"])
 
         if repository and Path(repository).is_dir():
-            orphan_ids = remove_orphan_worktrees(Path(repository), active_ids)
+            orphan_ids = remove_orphan_worktrees(Path(repository), retained_ids)
             cleaned_worktrees.extend(tid for tid in orphan_ids if tid not in cleaned_worktrees)
 
         docker_res = self.execute_cleanup(None, active_ids, not has_active_codex)

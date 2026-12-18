@@ -155,6 +155,25 @@ class PostgresStoreTests(unittest.TestCase):
         self.assertEqual([event["data"]["state"] for event in events], ["queued", "starting"])
         self.assertTrue(all(event["run_id"] == first["run_id"] for event in events))
 
+    def test_canceling_queued_runs_preserves_the_claimed_and_unrelated_runs(self) -> None:
+        store = self.store
+        for run_id, task_id in (("live", "one"), ("queued", "one"), ("other", "two")):
+            store.enqueue_run(
+                run_id, agent_id="codex", project_id="project-a", task_id=task_id, host_id="mac-a",
+                instruction="Read the README", request_scope="owner:start:project-a", idempotency_key=run_id,
+            )
+        self.assertEqual(store.claim_next_run("mac-a", "worker-a")["run_id"], "live")
+        self.assertTrue(store.task_has_live_run("project-a", "one"))
+        with self.assertRaises(RuntimeError), store.cancel_pending_task_runs("project-a", "one"):
+            self.fail("A claimed run must block closing the task.")
+        self.assertEqual(store.get_run("queued")["state"], "queued")
+        store.set_claimed_run_state("live", "worker-a", "failed")
+        with store.cancel_pending_task_runs("project-a", "one"):
+            pass
+        self.assertEqual(store.get_run("queued")["state"], "stopped")
+        self.assertEqual(store.get_run("other")["state"], "queued")
+        self.assertEqual(store.get_run("live")["state"], "failed")
+
     def test_worker_recovery_preserves_queued_and_finished_runs(self) -> None:
         from agent_control.postgres_events import PostgresEventStore
 

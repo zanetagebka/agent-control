@@ -86,6 +86,8 @@ Choose **New task** inside a project, enter a description, and optionally attach
 
 Open an existing queued Codex task and choose **Start task** if it has no managed run yet.
 
+Use **Close task** to preserve the task and its history under the **Closed** status. **Delete task** removes it from the project view after confirmation. The Mac retains existing worktrees and run history. Either action cancels a queued run. Wait for an active run to finish before archiving its task.
+
 ### Agents
 
 **Agents** shows the settings for each registered agent. **Write to the task worktree** defaults to off. Switch it on and select **Save permissions** to let that agent edit files in its assigned worktree on future managed runs. Unrestricted network access is unavailable. Each existing run keeps the permissions captured when it was created.

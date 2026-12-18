@@ -15,6 +15,7 @@ type Task = {
   run_id: string | null
   updated_at: string
   can_start: boolean
+  can_manage: boolean
 }
 
 const props = defineProps<{ projectId: string; taskId: string }>()
@@ -29,10 +30,13 @@ const refresh = ref(0)
 const creating = ref(false)
 const starting = ref(false)
 const startError = ref('')
+const lifecycleError = ref('')
+const savingLifecycle = ref(false)
+const confirmDelete = ref(false)
 const session = useSession()
 const statuses = [
   'queued', 'planned', 'sandbox_ready', 'awaiting_approval',
-  'sandbox_failed', 'changes_requested', 'accepted', 'merged', 'rejected',
+  'sandbox_failed', 'changes_requested', 'accepted', 'merged', 'rejected', 'closed',
 ]
 
 function projectLink(id: string) {
@@ -47,6 +51,8 @@ function showCreated(taskId: string) {
 watch(() => [props.projectId, props.taskId], () => {
   creating.value = false
   startError.value = ''
+  lifecycleError.value = ''
+  confirmDelete.value = false
 })
 
 async function startTask() {
@@ -68,6 +74,32 @@ async function startTask() {
     }
   } finally {
     starting.value = false
+  }
+}
+
+async function archiveTask(remove: boolean) {
+  if (!task.value || savingLifecycle.value) return
+  const taskId = task.value.task_id
+  const projectId = task.value.project_id
+  savingLifecycle.value = true
+  lifecycleError.value = ''
+  try {
+    const path = `tasks/${encodeURIComponent(taskId)}`
+    const response = await request(remove ? path : `${path}/close`, { method: remove ? 'DELETE' : 'POST' })
+    if (response.status === 401) void session.synchronize()
+    if (!response.ok) {
+      const result = await response.json().catch(() => undefined)
+      throw new Error(result?.error?.message ?? 'Could not change the task.')
+    }
+    if (task.value?.task_id !== taskId) return
+    if (remove) window.location.hash = projectLink(projectId)
+    else refresh.value++
+  } catch (failure) {
+    if (task.value?.task_id === taskId) {
+      lifecycleError.value = failure instanceof Error ? failure.message : 'Could not change the task.'
+    }
+  } finally {
+    savingLifecycle.value = false
   }
 }
 
@@ -142,6 +174,23 @@ watch(
       </button>
       <p v-if="startError" class="error" role="alert">{{ startError }}</p>
       <TaskRunView v-if="task.run_id" :key="task.run_id" :task-id="task.task_id" :run-id="task.run_id" />
+      <div v-if="task.can_manage" class="task-actions">
+        <template v-if="confirmDelete">
+          <p>Remove this task from the project list? Its files and run history will be retained on the Mac.</p>
+          <button class="secondary-button" type="button" :disabled="savingLifecycle" @click="archiveTask(true)">Confirm delete</button>
+          <button class="secondary-button" type="button" :disabled="savingLifecycle" @click="confirmDelete = false">Cancel</button>
+        </template>
+        <template v-else>
+          <button
+            v-if="task.status !== 'closed'" class="secondary-button" type="button"
+            :disabled="savingLifecycle || starting" @click="archiveTask(false)"
+          >Close task</button>
+          <button
+            class="secondary-button" type="button" :disabled="savingLifecycle || starting" @click="confirmDelete = true"
+          >Delete task</button>
+        </template>
+      </div>
+      <p v-if="lifecycleError" class="error" role="alert">{{ lifecycleError }}</p>
     </template>
     <template v-else-if="projectId">
       <ul v-if="tasks.length" class="data-list">
