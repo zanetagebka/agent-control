@@ -3,7 +3,7 @@ import { ref } from 'vue'
 
 type Connection = 'checking' | 'connected' | 'offline' | 'error'
 
-function request(path: string, init?: RequestInit): Promise<Response> {
+export function request(path: string, init?: RequestInit): Promise<Response> {
   return fetch(`/api/v1/${path}`, {
     ...init,
     cache: 'no-store',

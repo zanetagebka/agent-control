@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
+import AddProjectView from './AddProjectView.vue'
+import ProjectsView from './ProjectsView.vue'
 import { useSession } from './session'
 
 const screens = {
@@ -14,6 +16,14 @@ type Screen = keyof typeof screens
 
 const session = useSession()
 const screen = ref<Screen>('home')
+const projectId = ref('')
+const taskId = ref('')
+const addingProject = computed(() => screen.value === 'projects' && projectId.value === 'add' && !taskId.value)
+const pageTitle = computed(() => {
+  if (addingProject.value) return 'Add project'
+  if (screen.value === 'projects' && taskId.value) return 'Task details'
+  return screens[screen.value]
+})
 const heading = ref<HTMLHeadingElement | null>(null)
 const content = ref<HTMLElement | null>(null)
 const password = ref('')
@@ -28,8 +38,18 @@ const syncTime = computed(() => session.lastSync?.toLocaleTimeString('en-GB', {
 }) ?? 'Waiting for first check')
 
 function updateScreen() {
-  const hash = window.location.hash.slice(1)
-  screen.value = Object.hasOwn(screens, hash) ? hash as Screen : 'home'
+  const [name = '', project = '', section = '', task = ''] = window.location.hash.slice(1).split('/')
+  screen.value = Object.hasOwn(screens, name) ? name as Screen : 'home'
+  projectId.value = ''
+  taskId.value = ''
+  if (screen.value === 'projects') {
+    try {
+      projectId.value = decodeURIComponent(project)
+      if (section === 'tasks') taskId.value = decodeURIComponent(task)
+    } catch {
+      projectId.value = ''
+    }
+  }
 }
 
 async function navigate() {
@@ -120,7 +140,7 @@ onUnmounted(() => {
 
       <template v-else>
         <header class="page-heading">
-          <h1 ref="heading" tabindex="-1">{{ screens[screen] }}</h1>
+          <h1 ref="heading" tabindex="-1">{{ pageTitle }}</h1>
           <p v-if="session.message" class="error" role="alert">{{ session.message }}</p>
         </header>
         <section v-if="screen === 'home'" class="panel">
@@ -137,6 +157,8 @@ onUnmounted(() => {
             Check connection
           </button>
         </section>
+        <AddProjectView v-else-if="addingProject" />
+        <ProjectsView v-else-if="screen === 'projects'" :key="projectId" :project-id="projectId" :task-id="taskId" />
         <section v-else-if="screen === 'agents'" class="panel">
           <h2>Codex</h2>
           <dl class="facts">
@@ -146,8 +168,7 @@ onUnmounted(() => {
         </section>
         <section v-else class="panel">
           <p v-if="screen === 'sessions'">Session history will appear here.</p>
-          <p v-else-if="screen === 'inbox'">Questions that need your answer will appear here.</p>
-          <p v-else>Registered projects will appear here.</p>
+          <p v-else>Questions that need your answer will appear here.</p>
         </section>
       </template>
     </main>

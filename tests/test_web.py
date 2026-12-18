@@ -5,6 +5,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import quote
 from uuid import uuid4
 
 from agent_control.projects import ProjectRegistry
@@ -146,6 +147,91 @@ class WebReadApiTests(unittest.TestCase):
         self.assertEqual(cached_form.status_code, 200)
         self.assertEqual(self.client.get(path).status_code, 200)
 
+    def test_project_read_api_cannot_select_or_register_a_host_folder(self) -> None:
+        repository = self.state.parent / "unregistered-repo"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repository)], check=True)
+        login = self.client.post("/api/v1/session", json={"password": PASSWORD}, headers={"Origin": ORIGIN})
+        self.assertEqual(login.status_code, 200)
+        registry_before = (self.state / "projects.json").read_bytes()
+
+        encoded_path = quote(str(repository), safe="")
+        for project_id in ("p-" + "0" * 32, encoded_path):
+            with self.subTest(project_id=project_id):
+                result = self.client.get(f"/api/v1/projects/{project_id}/tasks")
+                self.assertEqual(result.status_code, 404)
+                self.assertNotIn(str(repository), result.text)
+
+        registration = self.client.post("/api/v1/projects", json={"path": str(repository)})
+        self.assertEqual(registration.status_code, 405)
+        self.assertEqual((self.state / "projects.json").read_bytes(), registry_before)
+        self.assertFalse((repository / ".agent-sandbox").exists())
+
+    def test_project_picker_registers_a_dirty_checkout_without_following_symlinks(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from agent_control.web import create_app
+
+        parent = self.state.parent
+        allowed = parent / "development"
+        repository = allowed / "sites" / "website"
+        repository.mkdir(parents=True)
+        outside = parent / "private"
+        outside.mkdir()
+        for checkout in (repository, outside):
+            subprocess.run(["git", "init", "-q", "-b", "main", str(checkout)], check=True)
+        readme = repository / "README.md"
+        readme.write_text("Committed version", encoding="utf-8")
+        git = ["git", "-C", str(repository)]
+        subprocess.run([*git, "add", "README.md"], check=True)
+        subprocess.run(
+            [*git, "-c", "user.name=Picker Test", "-c", "user.email=picker@example.invalid",
+             "commit", "-qm", "Initial"], check=True,
+        )
+        readme.write_text("Local edit", encoding="utf-8")
+        (repository / "untracked.txt").write_text("Local draft", encoding="utf-8")
+        (allowed / "linked-private").symlink_to(outside, target_is_directory=True)
+        (allowed / "linked-website").symlink_to(repository, target_is_directory=True)
+        linked_metadata = allowed / "linked-metadata"
+        linked_metadata.mkdir()
+        (linked_metadata / ".git").symlink_to(outside / ".git", target_is_directory=True)
+
+        app = create_app(self.state, origin=ORIGIN, password_hash=PASSWORD_HASH, working_folder=allowed)
+        with TestClient(app, base_url=ORIGIN) as client:
+            folders = "/api/v1/project-folders"
+            projects = "/api/v1/projects"
+            self.assertEqual(client.get(folders).status_code, 401)
+            self.assertEqual(client.post(projects, json={"path": "sites/website"}).status_code, 401)
+            headers = {"Origin": ORIGIN}
+            login = client.post("/api/v1/session", json={"password": PASSWORD}, headers=headers)
+            self.assertEqual(login.status_code, 200)
+            self.assertEqual(client.get(folders).json()["folders"], ["linked-metadata", "sites"])
+            self.assertFalse(client.get(folders, params={"path": "linked-metadata"}).json()["is_repository"])
+            for path in ("../private", str(outside), "linked-private", "linked-website", "sites/website/.git"):
+                with self.subTest(path=path):
+                    self.assertIn(client.get(folders, params={"path": path}).status_code, {400, 404})
+                    self.assertIn(client.post(projects, json={"path": path}, headers=headers).status_code, {400, 404})
+
+            choice = {"path": "sites/website"}
+            self.assertEqual(client.post(projects, json=choice).status_code, 403)
+            selected = client.get(folders, params=choice).json()
+            self.assertTrue(selected["is_repository"])
+            self.assertEqual(selected["parent"], "sites")
+            added = client.post(projects, json=choice, headers=headers)
+            self.assertEqual(added.status_code, 200, added.text)
+            self.assertEqual(set(added.json()), {"project_id", "name"})
+            self.assertEqual(client.post(projects, json=choice, headers=headers).json(), added.json())
+
+        self.assertEqual(readme.read_text(), "Local edit")
+        self.assertFalse((repository / ".agent-sandbox").exists())
+        registry = ProjectRegistry(self.state)
+        controller = registry.get(added.json()["project_id"])
+        task = controller.create("Check the registered project")
+        controller.plan(task["id"])
+        worktree = Path(controller.run(task["id"])["worktree"])
+        self.assertEqual((worktree / "README.md").read_text(), "Committed version")
+        self.assertFalse((worktree / "untracked.txt").exists())
+        self.assertEqual(readme.read_text(), "Local edit")
+
     def test_pwa_public_shell_does_not_change_api_session_requirement(self) -> None:
         from fastapi.testclient import TestClient
 
@@ -169,6 +255,7 @@ class WebReadApiTests(unittest.TestCase):
             self.assertEqual(client.get("/assets/index.js").status_code, 200)
             self.assertEqual(client.get("/.env").status_code, 404)
             self.assertEqual(client.get("/api/v1/projects").status_code, 401)
+            self.assertEqual(client.get("/api/v1/tasks/unknown:task-0001/events").status_code, 401)
 
     @unittest.skipUnless(os.environ.get("AGC_TEST_POSTGRES_DSN"), "Requires a PostgreSQL test database")
     def test_reads_runs_and_resumes_events_within_a_project(self) -> None:
@@ -235,3 +322,20 @@ class WebReadApiTests(unittest.TestCase):
         self.assertEqual(empty, {"events": [], "next_event_id": second["next_event_id"]})
         self.assertEqual(client.get(events_path, params={"after": -1}).status_code, 422)
         self.assertEqual(client.get("/api/v1/projects/unknown/events").status_code, 404)
+
+        other_task = ProjectRegistry(self.state).get(project_a).create("Another task in project A")
+        store.enqueue_run(
+            "run-other-task", agent_id="agent-a", project_id=project_a, task_id=other_task["id"],
+            host_id="secret-host-id", instruction="another instruction", request_scope=project_a,
+            idempotency_key="run-other-task",
+        )
+        task_events = f"/api/v1/tasks/{project_a}:task-0001/events"
+        first = client.get(task_events, params={"limit": 1})
+        self.assertEqual(first.status_code, 200, first.text)
+        first_page = first.json()
+        second = client.get(task_events, params={"after": first_page["next_event_id"]})
+        self.assertEqual(second.status_code, 200, second.text)
+        own_events = first_page["events"] + second.json()["events"]
+        self.assertEqual([event["run_id"] for event in own_events], ["run-a1", "run-a2"])
+        self.assertEqual({event["task_id"] for event in own_events}, {f"{project_a}:task-0001"})
+        self.assertEqual(client.get(f"/api/v1/tasks/{project_a}:task-9999/events").status_code, 404)

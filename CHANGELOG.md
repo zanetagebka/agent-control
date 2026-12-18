@@ -10,11 +10,15 @@ All notable changes to Agent Control are documented here. This project follows [
 - Added guarded rebasing and automatic worktree and Docker cleanup after merge or discard.
 - Added PostgreSQL persistence for the run queue, permission snapshots, events, and decisions.
 - Added a read-only API and an English PWA with password sign-in, connection status, and mobile navigation.
+- Added registered projects, task status filtering, and task details to the PWA.
+- Added run status summaries and a collapsible, paginated task event history.
+- Added a project picker confined to the host directory configured through `ENV_WORKING_FOLDER`.
 - Added a repository guide for agents and a `VERSION` file used by Python package builds.
 
 ### Changed
 
 - Standardized application text and agent instructions in English.
+- The web process requires `ENV_WORKING_FOLDER` to define the directory available to the project picker.
 
 ### Fixed
 

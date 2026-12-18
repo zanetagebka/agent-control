@@ -630,6 +630,13 @@ class Controller:
         prepare_project_sandbox(Path(repository))
         if run_git(repository, ["status", "--porcelain"]).strip():
             raise RuntimeError("Repository must be clean before attaching it to the controller.")
+        return self.record_repository(repository)
+
+    @_serialize_state
+    def record_repository(self, repository: str) -> str:
+        """Store an already verified checkout without changing its files."""
+        if self._repository is not None and repository != self._repository:
+            raise ValueError(f"Project {self.project_id} is pinned to {self._repository}.")
         state = self.load()
         state["repository"] = repository
         self.save(state)
@@ -651,7 +658,7 @@ class Controller:
         def work(task: dict[str, Any], state: dict[str, Any]) -> str:
             repository = state.get("repository")
             if not repository:
-                raise RuntimeError("Attach a clean Git repository before running a task.")
+                raise RuntimeError("Attach a Git repository before running a task.")
             worktree, branch, base_commit = create_task_worktree(repository, task["id"])
             task["worktree"] = worktree
             task["branch"] = branch

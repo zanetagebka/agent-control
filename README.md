@@ -1,17 +1,17 @@
 # Agent Control (`agc`)
 
-A lightweight, **zero-dependency Python 3** controller for safely steering AI coding agents (**Google Antigravity `agy`** and **OpenAI `codex`**) on your local machine — designed to work comfortably from your phone via **Tailscale** and **Herdr** without exposing ports to the public internet or giving an agent unrestricted access to your `main` branch.
+Agent Control lets you supervise coding agents on your computer from your phone. The Python CLI uses the standard library and supports Google Antigravity (`agy`) and OpenAI Codex (`codex`). Use the CLI locally or through Herdr. The optional web app adds a private phone interface over Tailscale.
 
-Every task runs inside its own isolated Git worktree, previews run read-only on `127.0.0.1` with outbound internet cut off, verification checks execute inside an offline Docker container, and nothing touches `main` until you explicitly approve it.
+Agent tasks use dedicated Git worktrees. The controller runs verification checks inside offline Docker containers and requires explicit approval before merging into `main`.
 
 ---
 
 ## How It Works
 
 ```text
-Phone (Herdr terminal + Mobile Browser)
+Phone (Herdr terminal or mobile browser)
   │
-  │  Private Tailscale tailnet (no open router ports, no public relay)
+  │  Private Tailscale tailnet
   ▼
 Host Machine (macOS / Linux)
   ├── Herdr session ──▶ agc CLI (pure Python 3 stdlib, 0 external packages)
@@ -25,22 +25,25 @@ Host Machine (macOS / Linux)
   │                       └── 5. On `agc ok`: runs offline Docker check (`--network none`)
   │                              and performs a guarded `git merge --ff-only` into clean `main`
   │
-  └── Tailscale Serve (tailnet-only HTTPS) ──▶ proxies 127.0.0.1:4173 to your phone browser
+  ├── Tailscale Serve ──▶ FastAPI + PWA at 127.0.0.1:8765
+  │                       ├── Projects and tasks from the local controller
+  │                       └── Run state and events from PostgreSQL
+  └── Tailscale Serve ──▶ optional preview at 127.0.0.1:4173 on a separate hostname
 ```
 
 ### Safety Boundaries
 
 1. **Isolated Git worktrees per task:**
-   Attaching a repository adds `.agent-sandbox/` to `<repo>/.git/info/exclude` (never polluting `git status` or commits). Each task gets a dedicated checkout under `<repo>/.agent-sandbox/worktrees/task-XXXX` on branch `agent/task-XXXX`. Your `main` checkout remains untouched while the agent works.
+   Each task gets a checkout from a committed Git revision under `<repo>/.agent-sandbox/worktrees/task-XXXX` on branch `agent/task-XXXX`. The controller excludes `.agent-sandbox/` through `.git/info/exclude`. Uncommitted edits and untracked files in your original checkout stay there.
 2. **Scoped agent sandboxes (`agy` and `codex`):**
    - **Antigravity (`docker/run-agy.sh` + `docker/agy-sandbox-settings.json`):** Refuses to run on `main`/`master`, enables native OS sandboxing (`--sandbox`: macOS Seatbelt / Linux namespaces), disables file access outside the task worktree (`allowNonWorkspaceAccess: false`), blocks reading and writing `<worktree>/.env`, denies shell file-browsing/escape commands (`ls`, `cat`, `find`, `grep`, `rg`, `cd`, `..`, `/Users/...`), and enforces hard `deny` rules on `git commit`, `git merge`, `git push`, branch switches to `main`, and `docker`. Settings are passed per session (`--settings`) without overwriting your global `~/.gemini/antigravity-cli/settings.json`.
-   - **Codex (`docker/run-codex.sh` + `docker/codex/`):** Runs non-root with a read-only root filesystem, dropped Linux capabilities, a dedicated Docker auth volume (never mounting your host `$HOME`), and an `--internal` Docker network whose only exit is a Squid proxy restricted to `HTTPS` (`443`) for `.openai.com` and `.chatgpt.com`.
+   - **Codex (`docker/run-codex.sh` + `docker/codex/`):** Runs non-root with a read-only root filesystem, dropped Linux capabilities, a Docker volume for Codex session data, and an internal network with an HTTPS proxy restricted to OpenAI and ChatGPT domains. The managed runner gives each run its own session volume and enforces the saved worktree access setting when it mounts the checkout.
 3. **Offline verification container (`docker/run-sandbox.sh`):**
    Before a task can be merged, `agc` runs a check command inside a disposable container with `--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges`, PID/CPU/memory caps, and only the task worktree mounted.
 4. **Localhost-only, no-egress preview (`docker/run-preview.sh` + `docker/preview_server.py`):**
-   Static builds (`<worktree>/dist`) are served read-only by a minimal Python HTTP server (`X-Content-Type-Options: nosniff` and strict path-traversal protection) inside a read-only container on a bridge with `enable_ip_masquerade=false` and `--dns 127.0.0.1`, published exclusively to `127.0.0.1:4173`. Pair with `tailscale serve` (never public `funnel`) to inspect the UI from your phone.
+   Static builds (`<worktree>/dist` by default) are served read-only by a Python HTTP server inside a read-only container with outbound NAT disabled. The preview listens on `127.0.0.1:4173` by default. Give it a separate hostname from the panel when making both available through private Tailscale Serve.
 5. **Guarded human merge & automatic cleanup (`agc ok` / `agc drop` / `agc clean`):**
-   Merging is never automatic. When you run `agc ok`, the controller runs the offline Docker check, verifies that the main repository is still on `main`, has a clean working tree, and has not advanced past the task's `baseCommit`, commits the task branch, merges with `git merge --ff-only`, stops any running Docker preview/proxy containers, and removes the isolated Git worktree and `agent/task-*` branch. It never pushes to a remote.
+   When you explicitly run `agc ok`, the controller runs the offline Docker check and checks the branch, working tree, and base commit before fast-forwarding `main`. After a successful merge it removes the task worktree, branch, and preview resources. The workflow ends at the local merge.
 6. **Locked phone terminal (`agc shell` / `agc-shell`):**
    Replacing raw `zsh` in your Herdr mobile pane (`exec agc shell` or `default_shell = "~/.local/bin/agc-shell"`) pins the terminal session to the attached repository and disables `cd`, shell commands (`ls`, `rm`, `/bin/zsh`), repository switching (`repo`), and `--` raw flag injection.
 
@@ -57,7 +60,78 @@ Requesting changes (`agc fix ...` or `changes` + `resume`) keeps the exact same 
 
 ---
 
-## Requirements
+## Phone app
+
+The current web app supports owner sign-in, project registration, and read-only task and run inspection. Start coding sessions, run checks, and approve merges through the CLI while the phone workflow is being built.
+
+### Home
+
+**Home** shows whether the app can reach your Mac, the time of its last successful synchronization, and a **Check connection** button. If the connection drops, check Tailscale on both devices. A future task form will let you select a registered project and an agent, review the run permissions, and submit an instruction.
+
+### Sessions
+
+**Sessions** currently shows a placeholder. The planned view will list runs and let you open a session to follow progress, read the conversation, and send an instruction to that specific run. Task details under **Projects** already show the latest run state and a paginated **Technical events** section. Live updates and messaging are planned.
+
+### Inbox
+
+**Inbox** currently shows a placeholder. It will collect questions that block an agent, requests to change permissions, and tasks ready for review. Each item will open the relevant task or run. Answering a question records a decision for that run. Granting a permission or approving changes requires a separate owner action.
+
+### Projects
+
+**Projects** lists repositories registered on the Mac. Use **Add project** to browse the directory the host owner approved with `ENV_WORKING_FOLDER`. Open a Git checkout and confirm **Add project** to register it. The picker can register a checkout with local edits. Registration saves its location in the controller, and later tasks use a separate worktree based on committed files.
+
+Select a project to see its tasks and filter them by status. Open a task to see its status, last update, and latest managed run. Expand **Technical events** for the task's event history. Projects registered with the local CLI share the same list. To make both interfaces see the same registry, run them with the same `AGENT_CONTROL_HOME`.
+
+### Agents
+
+**Agents** currently describes the managed Codex runner's sandbox and worktree access. The planned settings will show each registered agent's supported capabilities and permission switches. A saved change will apply to the next run. Each active run keeps the permissions captured when it was created.
+
+### Set up the phone app
+
+Use Python 3.11 or newer, a running PostgreSQL database for Agent Control, and Node.js 22.12 or newer on the Mac. Connect both the Mac and iPhone to your private Tailscale network. From the repository root, build the frontend and install the optional web dependencies.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[web]'
+npm --prefix web ci
+npm --prefix web run build
+```
+
+In the terminal you use to run the API, set the exact HTTPS origin assigned to the panel in your tailnet, the database connection, and the absolute path you approve for project browsing. Replace the example origin and database name with your own values. The password command prompts for your password and stores its hash on the Mac. Run that command once, or again when changing the password.
+
+```sh
+export AGC_WEB_ORIGIN='https://agent-control.example.ts.net'
+export AGC_POSTGRES_DSN='postgresql://127.0.0.1:5432/agent_control'
+export ENV_WORKING_FOLDER="$HOME/development"
+.venv/bin/python -m agent_control.web_password
+.venv/bin/python -m agent_control.web
+```
+
+The API applies the database migrations at startup and listens on `127.0.0.1:8765`. On the panel's hostname, check the existing Tailscale mappings and configure a private HTTPS proxy to the API.
+
+```sh
+tailscale serve status
+tailscale serve --bg --https=443 http://127.0.0.1:8765
+```
+
+Open `AGC_WEB_ORIGIN` in Safari on the iPhone. Sign in with the password you set on the Mac, then open **Projects → Add project**.
+
+### Web security rules
+
+| Boundary | Behaviour |
+| --- | --- |
+| Network | The API binds to loopback. Use private Tailscale Serve for phone access and reserve a separate hostname for agent previews. |
+| Owner session | The panel requires a password over HTTPS. The Mac stores a salted scrypt hash. The browser holds a secure session cookie, and the session expires after 12 hours or at API restart. Repeated failed sign-ins are throttled. |
+| Project picker | The Mac owner defines `ENV_WORKING_FOLDER`. Browsing and registration accept relative selections and open directories without following symlinks. Registration requires an authenticated session and a matching request origin. Task reads resolve a project ID through the host registry. |
+| Agent access | A managed run uses the assigned worktree and saved permissions. The project's worktree is the sandbox boundary. The owner uses the broader browsing directory to select repositories. |
+| Review and merge | An owner must explicitly approve changes. The controller checks the branch and worktree and runs verification offline before merging. General terminal access, deployment, and Git push are outside the web interface. |
+| Data handling | The PWA caches static app files. API responses use `Cache-Control: no-store`. Hosted Codex can send prompts and selected project context to its provider. |
+
+See [SECURITY.md](SECURITY.md) for security reporting and [FUTURE_PLANS.md](FUTURE_PLANS.md) for local models, additional agents, and project-scoped skills.
+
+---
+
+## CLI requirements
 
 - **Python 3.11+** (standard library only — no `pip install` or `.venv` needed)
 - **Git**
@@ -65,7 +139,7 @@ Requesting changes (`agc fix ...` or `changes` + `resume`) keeps the exact same 
 - At least one supported coding agent:
   - **Google Antigravity CLI (`agy`)** signed in locally, and/or
   - **OpenAI Codex CLI** (built via `docker/codex/Dockerfile`)
-- *(Optional, for phone control)* **Tailscale** and **Herdr** on your computer and phone
+- *(Optional, for the terminal workflow on your phone)* **Tailscale** and **Herdr** on your computer and phone
 
 ---
 
@@ -73,7 +147,6 @@ Requesting changes (`agc fix ...` or `changes` + `resume`) keeps the exact same 
 
 1. **Build the local Docker sandbox image** (used for offline checks and static previews):
    ```sh
-   cd agent-control-mvp
    docker build -t agent-control-sandbox:local -f docker/Dockerfile .
    ```
 
@@ -100,7 +173,7 @@ Requesting changes (`agc fix ...` or `changes` + `resume`) keeps the exact same 
    ```
    Project settings live in the controller state and are never committed to the target repository. Dynamic server previews, databases, and unsupported runtimes remain project-specific; use their own safe local preview workflow.
 
-5. *(Optional, for private phone previews)* Expose `127.0.0.1:4173` inside your private Tailscale tailnet:
+5. *(Optional, for private phone previews)* On the preview hostname, expose `127.0.0.1:4173` inside your private Tailscale tailnet:
    ```sh
    tailscale serve --bg 4173
    tailscale serve status
@@ -239,7 +312,7 @@ agc reject task-0001
 agc list
 ```
 
-State and task logs are stored under `<project>/.agent-control/` by default (override anytime via `AGENT_CONTROL_HOME`).
+Controller state and task logs are stored under `<agent-control-checkout>/.agent-control/` by default. Set `AGENT_CONTROL_HOME` to use another directory.
 
 ---
 
@@ -250,6 +323,9 @@ agent-control-mvp/
 ├── agent_control/
 │   ├── cli.py                  # argparse CLI (phone shortcuts + JSON plumbing commands)
 │   ├── controller.py           # Worktree lifecycle, state machine, guarded fast-forward merge
+│   ├── migrations/             # Versioned PostgreSQL schema changes
+│   ├── projects.py              # Registered repositories and project state
+│   ├── web.py                   # Optional FastAPI server and PWA hosting
 │   └── progress.py             # Live NDJSON stream formatter and TTY spinner for agy
 ├── bin/
 │   ├── agc                     # Short CLI entrypoint
@@ -266,7 +342,8 @@ agent-control-mvp/
 │   ├── verify-controller.sh    # End-to-end disposable repository verification
 │   ├── verify-sandbox.sh       # Container boundary verification
 │   └── codex/                  # Codex Dockerfile and Squid allowlist proxy config
-└── tests/                      # Python unittest suite
+├── tests/                      # Python unittest suite
+└── web/                        # Vue PWA, assets, and build configuration
 ```
 
 Run the test suite:
@@ -274,6 +351,8 @@ Run the test suite:
 ```sh
 python3 -m unittest discover -s tests -v
 ```
+
+See [VERSION](VERSION) for the application version and [CHANGELOG.md](CHANGELOG.md) for user-facing changes.
 
 ---
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TypedDict
+from typing import Callable, TypedDict
 from uuid import uuid4
 
 from .controller import Controller
@@ -98,13 +98,22 @@ class ProjectRegistry:
         repository = str(Path(run_git(Path(path).resolve(), ["rev-parse", "--show-toplevel"])).resolve())
         if not (Path(repository) / ".git").is_dir():
             raise ValueError("Register the main checkout of the repository, outside a linked Git worktree.")
+        return self._attach(repository, Controller.attach_repository, select=select)
+
+    def attach_approved(self, repository: Path) -> Controller:
+        """Register a checkout already verified by the host folder picker."""
+        return self._attach(str(repository), Controller.record_repository, select=False)
+
+    def _attach(
+        self, repository: str, initialize: Callable[[Controller, str], str], *, select: bool
+    ) -> Controller:
         with self._store.locked():
             projects, active_id = self._read_registry()
             project = next((entry for entry in projects if entry["repository"] == repository), None)
             is_new = project is None
             if is_new:
                 project = self._new_project(repository, legacy=not projects)
-                Controller(self._project_root(project)).attach_repository(repository)
+                initialize(Controller(self._project_root(project)), repository)
                 projects.append(project)
             if select or active_id is None:
                 active_id = project["project_id"]

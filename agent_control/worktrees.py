@@ -63,7 +63,21 @@ def prepare_project_sandbox(repository: Path) -> None:
 
 def create_task_worktree(repository: str, task_id: str) -> tuple[str, str, str]:
     """Return the canonical worktree path, task branch, and base commit."""
-    worktrees_root = _worktrees_root(Path(repository))
+    repo = Path(repository)
+    if repo.resolve(strict=True) != repo:
+        raise RuntimeError("The registered checkout has changed location.")
+    if any(path.resolve() != path for path in (
+        repo / ".git",
+        repo / ".git" / "info",
+        repo / ".git" / "info" / "exclude",
+        repo / PROJECT_SANDBOX_DIR,
+        repo / PROJECT_SANDBOX_DIR / WORKTREES_DIR,
+    )):
+        raise RuntimeError("Refusing to use linked Git metadata or worktree storage.")
+    if run_git(repo, ["rev-parse", "--show-toplevel"]) != repository:
+        raise RuntimeError("The registered checkout has changed location.")
+    prepare_project_sandbox(repo)
+    worktrees_root = _worktrees_root(repo)
     worktree = ensure_inside(worktrees_root, task_id)
     branch = f"agent/{task_id}"
     run_git(repository, ["worktree", "add", "-b", branch, str(worktree), "HEAD"])

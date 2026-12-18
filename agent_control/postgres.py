@@ -18,6 +18,7 @@ _MIGRATIONS = (
     (3, "0003_events.sql"),
     (4, "0004_decisions.sql"),
     (5, "0005_latest_task_runs.sql"),
+    (6, "0006_task_events.sql"),
 )
 
 

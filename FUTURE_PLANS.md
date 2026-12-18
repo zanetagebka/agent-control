@@ -1,0 +1,17 @@
+# Future plans
+
+## Local models
+
+Add a managed adapter that runs inference on a trusted host and sends requests to a private local endpoint. The sandbox and model runtime should block internet egress during a run. Prompts, selected source code, and tool output should stay on the host. If the local model is unavailable, the run should report an error and wait for an explicit next action.
+
+The first verification will use a disposable repository. It will cover successful local inference, rejection of traffic outside the approved model endpoint, and recovery when the local model is stopped. Local models will use the same per-run worktree and permission snapshot as hosted agents. See [SECURITY.md](SECURITY.md) for the data confidentiality boundary.
+
+## Additional coding agents
+
+Codex is the initial managed adapter for the phone workflow. Antigravity already has a local CLI runner. A future adapter can bring Antigravity into the managed workflow once its run lifecycle, sandbox, and messaging behaviour have been verified. Other coding agents can be evaluated against the same criteria.
+
+Each adapter should declare the capabilities it supports, such as starting and stopping a run, reporting structured events, accepting a message, asking a blocking question, and resuming a session. The PWA should make those capabilities visible for the selected agent. Verify event attribution, restart behaviour, and sandbox permissions before exposing an adapter to the phone.
+
+## Project-scoped skills
+
+Load project skills from the selected project's worktree, for example from its `.agents/skills` directory. The host folder used to browse and register repos grants browsing to the owner. Each run should see only its own project's skills. Verify the boundary with two projects, a host-installed skill, and a symlink pointing outside the assigned worktree.

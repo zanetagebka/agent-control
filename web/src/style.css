@@ -12,12 +12,12 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; min-width: 280px; min-height: 100dvh; }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 a { color: inherit; }
 button { cursor: pointer; }
 button:disabled { opacity: .65; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
-h1, h2, p { margin: 0; }
+h1, h2, h3, p { margin: 0; }
 h1 { font-size: clamp(2rem, 6vw, 3rem); letter-spacing: -.045em; line-height: 1.08; }
 h2 { font-size: 1.2rem; }
 p { color: var(--muted); line-height: 1.6; }
@@ -37,6 +37,18 @@ p { color: var(--muted); line-height: 1.6; }
 .login-form { display: grid; gap: .7rem; }
 label { font-weight: 600; }
 input { width: 100%; padding: .8rem; color: inherit; background: #101821; border: 1px solid #536a7b; border-radius: .55rem; }
+select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit; background: #101821; border: 1px solid #536a7b; border-radius: .55rem; }
+.back-link { display: inline-flex; align-items: center; min-height: 2.75rem; margin-bottom: .65rem; color: var(--accent); }
+.data-list { display: grid; gap: .55rem; margin: 0; padding: 0; list-style: none; }
+.data-list a, .data-list button { display: grid; align-content: center; gap: .2rem; width: 100%; min-height: 2.75rem; padding: .65rem .8rem; border: 1px solid var(--border); border-radius: .55rem; text-align: left; text-decoration: none; overflow-wrap: anywhere; background: transparent; color: inherit; }
+.data-list a:hover, .data-list button:hover { border-color: var(--accent); }
+.data-list small { color: var(--muted); }
+.task-status, select { text-transform: capitalize; }
+.run-details { display: grid; gap: .65rem; }
+.event-history { border-top: 1px solid var(--border); padding-top: .65rem; }
+.event-history summary { cursor: pointer; min-height: 2.75rem; align-content: center; }
+.event-list { display: grid; gap: .65rem; margin: .4rem 0 .7rem; padding-left: 1.4rem; overflow-wrap: anywhere; }
+.event-list time { display: block; color: var(--muted); font-size: .85rem; }
 .primary-button, .secondary-button, .quiet-button { min-height: 2.75rem; border: 1px solid var(--border); border-radius: .6rem; padding: .55rem .9rem; }
 .primary-button { background: var(--accent); color: #10261f; font-weight: 700; margin-top: .3rem; }
 .secondary-button, .quiet-button { background: transparent; color: var(--accent); }

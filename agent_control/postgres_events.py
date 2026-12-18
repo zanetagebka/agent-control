@@ -51,11 +51,14 @@ class PostgresEventStore:
         *,
         project_id: str | None = None,
         agent_id: str | None = None,
+        task_id: str | None = None,
         limit: int = 100,
     ):
         """Return a page for a scope already authorized by the caller."""
         if project_id is None and agent_id is None:
             raise ValueError("A project or agent scope is required")
+        if task_id is not None and project_id is None:
+            raise ValueError("A task scope requires a project")
         if event_id < 0 or limit < 1:
             raise ValueError("Event ID must be nonnegative and limit must be positive")
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
@@ -66,8 +69,9 @@ class PostgresEventStore:
                 WHERE event_id > %s
                   AND (%s::text IS NULL OR project_id = %s)
                   AND (%s::text IS NULL OR agent_id = %s)
+                  AND (%s::text IS NULL OR task_id = %s)
                 ORDER BY event_id
                 LIMIT %s
                 """,
-                (event_id, project_id, project_id, agent_id, agent_id, limit),
+                (event_id, project_id, project_id, agent_id, agent_id, task_id, task_id, limit),
             ).fetchall()

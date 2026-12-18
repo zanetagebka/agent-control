@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .paths import controller_home, project_root
+from .project_folders import ProjectFolders
 from .projects import ProjectRegistry
 from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
 from .web_pwa import mount_pwa
@@ -25,6 +26,10 @@ class LoginRequest(BaseModel):
         max_length=MAX_PASSWORD_LENGTH,
         validation_alias=AliasChoices("password", "access_code"),
     )
+
+
+class ProjectSelection(BaseModel):
+    path: str = Field(max_length=4096)
 
 
 def _failure(status: int, code: str, message: str) -> HTTPException:
@@ -57,6 +62,7 @@ def create_app(
     password_hash: PasswordHash,
     postgres_dsn: str | None = None,
     pwa_directory: Path | None = None,
+    working_folder: str | Path | None = None,
 ) -> FastAPI:
     parsed = urlsplit(origin)
     if (
@@ -69,6 +75,7 @@ def create_app(
         raise ValueError("AGC_WEB_ORIGIN must be an HTTPS origin without a path")
     sessions = OwnerSessions(password_hash)
     registry = ProjectRegistry(root)
+    folders = ProjectFolders(working_folder) if working_folder is not None else None
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[parsed.hostname], www_redirect=False)
     runs = events = None
@@ -155,6 +162,27 @@ def create_app(
             for project in entries
         ]}
 
+    if folders is not None:
+        @protected.get("/project-folders")
+        def project_folders(path: str = Query(default="", max_length=4096)):
+            try:
+                return folders.browse(path)
+            except ValueError:
+                raise _failure(400, "invalid_folder", "Choose a folder inside the approved working folder") from None
+            except OSError:
+                raise _failure(404, "folder_unavailable", "This folder is unavailable") from None
+
+        @protected.post("/projects", dependencies=[Depends(require_origin)])
+        def register_project(selection: ProjectSelection):
+            try:
+                checkout = folders.repository(selection.path)
+            except ValueError:
+                raise _failure(400, "invalid_checkout", "Choose a Git repository inside the approved working folder") from None
+            except OSError:
+                raise _failure(404, "folder_unavailable", "This folder is unavailable") from None
+            project = registry.attach_approved(checkout)
+            return {"project_id": project.project_id, "name": checkout.name}
+
     def get_project(project_id: str):
         try:
             return registry.get(project_id)
@@ -170,8 +198,7 @@ def create_app(
             _task_view(project_id, task, current_runs.get(task["id"])) for task in selected
         ]}
 
-    @protected.get("/tasks/{task_id}")
-    def task_details(task_id: str):
+    def get_task(task_id: str):
         project_id, _, local_id = task_id.partition(":")
         if not project_id or not local_id:
             raise _failure(404, "task_not_found", "Task not found")
@@ -181,8 +208,13 @@ def create_app(
             raise _failure(404, "task_not_found", "Task not found") from None
         if task["id"] != local_id:
             raise _failure(404, "task_not_found", "Task not found")
-        current_runs = runs.latest_task_runs(project_id, [local_id]) if runs else {}
-        return _task_view(project_id, task, current_runs.get(local_id))
+        return project_id, task
+
+    @protected.get("/tasks/{task_id}")
+    def task_details(task_id: str):
+        project_id, task = get_task(task_id)
+        current_runs = runs.latest_task_runs(project_id, [task["id"]]) if runs else {}
+        return _task_view(project_id, task, current_runs.get(task["id"]))
 
     @protected.get("/runs/{run_id}")
     def run_details(run_id: str):
@@ -207,16 +239,10 @@ def create_app(
             "is_current": runs.latest_task_runs(project_id, [task_id]).get(task_id) == run_id,
         }
 
-    @protected.get("/projects/{project_id}/events")
-    def project_events(
-        project_id: str,
-        after: int = Query(default=0, ge=0, le=2**63 - 1),
-        limit: int = Query(default=100, ge=1, le=500),
-    ):
-        get_project(project_id)
+    def event_page(project_id: str, after: int, limit: int, *, local_task_id: str | None = None):
         if events is None:
             raise _failure(503, "database_unavailable", "PostgreSQL is unavailable")
-        page = events.read_after(after, project_id=project_id, limit=limit)
+        page = events.read_after(after, project_id=project_id, task_id=local_task_id, limit=limit)
         return {
             "events": [
                 {**event, "task_id": f"{project_id}:{event['task_id']}" if event["task_id"] is not None else None}
@@ -224,6 +250,24 @@ def create_app(
             ],
             "next_event_id": page[-1]["event_id"] if page else after,
         }
+
+    @protected.get("/projects/{project_id}/events")
+    def project_events(
+        project_id: str,
+        after: int = Query(default=0, ge=0, le=2**63 - 1),
+        limit: int = Query(default=100, ge=1, le=500),
+    ):
+        get_project(project_id)
+        return event_page(project_id, after, limit)
+
+    @protected.get("/tasks/{task_id}/events")
+    def task_events(
+        task_id: str,
+        after: int = Query(default=0, ge=0, le=2**63 - 1),
+        limit: int = Query(default=100, ge=1, le=500),
+    ):
+        project_id, task = get_task(task_id)
+        return event_page(project_id, after, limit, local_task_id=task["id"])
 
     api.include_router(protected)
     app.include_router(api)
@@ -240,6 +284,9 @@ def main() -> None:
     dsn = os.environ.get("AGC_POSTGRES_DSN")
     if not dsn:
         raise SystemExit("Set AGC_POSTGRES_DSN to the Agent Control PostgreSQL database.")
+    working_folder = os.environ.get("ENV_WORKING_FOLDER")
+    if not working_folder:
+        raise SystemExit("Set ENV_WORKING_FOLDER to the approved project directory.")
     root = controller_home()
     try:
         password_hash = PasswordHash.load(root)
@@ -248,13 +295,17 @@ def main() -> None:
     except ValueError as error:
         raise SystemExit(str(error)) from None
     pwa = project_root() / "web" / "dist"
-    app = create_app(
-        root,
-        origin=os.environ.get("AGC_WEB_ORIGIN", ""),
-        password_hash=password_hash,
-        postgres_dsn=dsn,
-        pwa_directory=pwa if (pwa / "index.html").is_file() else None,
-    )
+    try:
+        app = create_app(
+            root,
+            origin=os.environ.get("AGC_WEB_ORIGIN", ""),
+            password_hash=password_hash,
+            postgres_dsn=dsn,
+            pwa_directory=pwa if (pwa / "index.html").is_file() else None,
+            working_folder=working_folder,
+        )
+    except (ValueError, OSError) as error:
+        raise SystemExit(str(error)) from None
     PostgresStore(dsn).migrate()
     uvicorn.run(app, host="127.0.0.1", port=8765, proxy_headers=False)
 
