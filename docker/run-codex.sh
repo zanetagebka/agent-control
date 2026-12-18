@@ -81,18 +81,25 @@ if [ -n "$scope" ]; then
   volume="agent-codex-run-$scope"
   attempt_dir=$(mktemp -d)
   cidfile="$attempt_dir/container-id"
+  git_pointer="$attempt_dir/git-pointer"
+  git_placeholder="$attempt_dir/git-metadata"
   network_id=
   proxy_id=
   cleanup() {
     if [ -s "$cidfile" ]; then docker rm -f "$(cat "$cidfile")" >/dev/null 2>&1 || true; fi
     if [ -n "$proxy_id" ]; then docker rm -f "$proxy_id" >/dev/null 2>&1 || true; fi
     if [ -n "$network_id" ]; then docker network rm "$network_id" >/dev/null 2>&1 || true; fi
-    rm -f "$cidfile"
+    rm -f "$cidfile" "$git_pointer"
+    if [ -d "$git_placeholder" ]; then rmdir "$git_placeholder"; fi
     rmdir "$attempt_dir"
   }
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  case "$attempt_dir" in *','*|*'"'*) echo "Unsupported character in Docker mount path." >&2; exit 65 ;; esac
+  # Codex resolves the worktree's gitdir when configuring sandbox permissions.
+  mkdir "$git_placeholder"
+  printf '%s\n' 'gitdir: /agc-git-metadata' > "$git_pointer"
   proxy="agc-codex-proxy-${attempt_dir##*.}"
   network_id=$(docker network create --internal "$proxy")
   network=$network_id
@@ -130,7 +137,8 @@ if [ -n "$scope" ]; then
   docker run --rm --network none --user root --mount "$session_mount" "$image" \
     chown "$(id -u):$(id -g)" /home/sandbox/.codex
   set -- --name "agent-codex-worktree-$worktree_key" --cidfile "$cidfile" --dns 127.0.0.1 \
-    --mount "type=bind,source=$worktree/.git,target=/workspace/.git,readonly" \
+    --mount "type=bind,source=$git_pointer,target=/workspace/.git,readonly" \
+    --mount "type=bind,source=$git_placeholder,target=/agc-git-metadata,readonly,$bind_option" \
     --mount "$workspace_mount" --workdir /workspace "$image" "$@"
   if [ -n "$attachments" ]; then
     set -- --mount "type=bind,source=$attachments,target=/task-attachments,readonly,$bind_option" "$@"

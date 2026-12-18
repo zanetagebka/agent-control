@@ -63,6 +63,8 @@ class CodexIsolationTests(unittest.TestCase):
                 run["task_id"], agent="codex", run=run,
                 attachment_directory=attachments, codex_home=codex_home,
             )["command"]
+            host_pointer = Path(invocation[1]) / ".git"
+            original_pointer = host_pointer.read_text(encoding="utf-8")
             docker = Path(directory) / "docker"
             docker.write_text("""#!/bin/sh
 case "$1 $2" in
@@ -72,7 +74,22 @@ case "$1 $2" in
     "network inspect") echo 172.30.0.2/16 ;;
     "run -d") echo proxy-id ;;
     "inspect --format") echo true ;;
-    "run --rm") printf '%s\\n' "$@" ;;
+    "run --rm")
+        printf '%s\\n' "$@"
+        for arg do
+            case "$arg" in
+                type=bind,source=*,target=/workspace/.git,readonly)
+                    pointer=${arg#type=bind,source=}
+                    cat "${pointer%,target=/workspace/.git,readonly}" || exit 1
+                    ;;
+                type=bind,source=*,target=/agc-git-metadata,readonly,*)
+                    metadata=${arg#type=bind,source=}
+                    metadata=${metadata%,target=/agc-git-metadata,readonly,*}
+                    test -d "$metadata" && test -z "$(ls -A "$metadata")" || exit 1
+                    ;;
+            esac
+        done
+        ;;
 esac
 """, encoding="utf-8")
             docker.chmod(0o755)
@@ -88,11 +105,17 @@ esac
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f"target=/workspace,{mount_option},readonly", result.stdout)
+                    self.assertIn(f"target=/agc-git-metadata,readonly,{mount_option}", result.stdout)
+                    self.assertIn("gitdir: /agc-git-metadata", result.stdout)
+                    self.assertNotIn(f"source={host_pointer},", result.stdout)
+                    self.assertEqual(host_pointer.read_text(encoding="utf-8"), original_pointer)
                     self.assertIn(f"source={attachments},target=/task-attachments,readonly,{mount_option}", result.stdout)
                     self.assertIn(f"source={codex_home},target=/agc-codex-home,{mount_option}", result.stdout)
                     self.assertIn("target=/agc-codex-home/sessions,volume-nocopy", result.stdout)
                     self.assertIn("HTTPS_PROXY=http://172.30.0.2:3128", result.stdout)
                     steps = result.stdout.splitlines()
+                    cidfile = Path(steps[steps.index("--cidfile") + 1])
+                    self.assertFalse(cidfile.parent.exists())
                     self.assertLess(steps.index("connect network-id proxy-id"), steps.index("--init"))
 
     @unittest.skipUnless(os.environ.get("AGC_TEST_DOCKER") == "1", "Requires access to Docker and the Codex images")
@@ -118,6 +141,9 @@ esac
                     test -f README.md
                     test ! -e "$1"
                     test ! -w .git
+                    test "$(cat .git)" = "gitdir: /agc-git-metadata"
+                    test -d /agc-git-metadata
+                    test ! -w /agc-git-metadata
                     node -e '
                         const proxy = new URL(process.env.HTTPS_PROXY);
                         const socket = require("node:net").connect(Number(proxy.port), proxy.hostname);
