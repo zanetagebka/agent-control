@@ -8,6 +8,10 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Added
 
+- **2026-12-18** Added a local Codex worker pilot with a host-scoped queue, per-run permission enforcement, and restart recovery.
+
+- **2026-12-18** Added optional Herdr execution for the worker pilot and recorded the terminal identity in run history.
+
 - **2026-12-18** Added an opt-in 30-day sign-in for personal devices that survives an API restart.
 
 - **2026-12-18** Added a per-agent worktree write switch for new managed Codex runs, with version checks and safe retries.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import partial, wraps
 from pathlib import Path
@@ -690,6 +691,17 @@ class Controller:
             raise ValueError("The run does not belong to this project's task worktree")
         selected_agent = normalize_agent(agent or task.get("agent"))
         return build_agent_invocation(selected_agent, task["worktree"], args or [], run=run)
+
+    @contextmanager
+    def managed_worktree(self, task_id: str, agent: str):
+        """Create a fresh task worktree and serialize controller writes during the run."""
+        with self._state_store.locked():
+            task = self.get(task_id)
+            if task["agent"] != agent or task["status"] not in {"queued", "planned"}:
+                raise RuntimeError("Managed runs require a fresh task assigned to the matching agent.")
+            if task["status"] == "queued":
+                self.plan(task_id)
+            yield self.run(task_id)
 
     def launch(
         self,

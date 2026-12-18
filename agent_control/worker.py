@@ -1,0 +1,159 @@
+"""Run locally queued Codex tasks on their assigned host."""
+
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from time import sleep
+from uuid import uuid4
+
+from .herdr import run_in_herdr
+from .paths import controller_home, ensure_inside
+from .project_folders import ProjectFolders
+from .projects import ProjectRegistry
+from .runners import MANAGED_AGENT_ADAPTER, WORKTREE_WRITE_DEFAULT
+
+
+def enqueue_task(
+    store, registry: ProjectRegistry, folders: ProjectFolders, host_id: str, project_id: str, task_id: str
+) -> dict:
+    task = registry.get_approved(project_id, folders).get(task_id)
+    if task["agent"] != MANAGED_AGENT_ADAPTER:
+        raise ValueError("The task must be assigned to Codex.")
+    run = store.enqueue_run(
+        f"run-{uuid4().hex}",
+        agent_id=MANAGED_AGENT_ADAPTER,
+        project_id=project_id,
+        task_id=task["id"],
+        host_id=host_id,
+        instruction=task["description"],
+        request_scope=f"owner:start:{project_id}",
+        idempotency_key=task["id"],
+    )
+    if run["host_id"] != host_id:
+        raise ValueError("This task is already assigned to another host.")
+    return run
+
+
+def _run_command(command: list[str]) -> int:
+    return subprocess.run(command, stdin=subprocess.DEVNULL, check=False).returncode
+
+
+def process_next_run(
+    store, registry: ProjectRegistry, folders: ProjectFolders, host_id: str, worker_id: str, *,
+    herdr: str | None = None,
+) -> bool:
+    run = store.claim_next_run(host_id, worker_id)
+    if run is None:
+        return False
+    run_id = run["run_id"]
+    task_id = run["task_id"]
+    started = False
+    try:
+        if run["agent_id"] != MANAGED_AGENT_ADAPTER:
+            raise ValueError("This worker supports the registered Codex agent.")
+        project = registry.get_approved(run["project_id"], folders)
+        with project.managed_worktree(task_id, MANAGED_AGENT_ADAPTER):
+            write_access = run["permissions_snapshot"].get("worktree_write", WORKTREE_WRITE_DEFAULT)
+            execution = project.agent_command(
+                task_id,
+                run=run,
+                args=[
+                    "exec", "--sandbox", "workspace-write" if write_access else "read-only",
+                    "--skip-git-repo-check", "--", project.agent_prompt(run["instruction"]),
+                ],
+            )
+            login = project.agent_command(task_id, run=run, args=["login", "--device-auth"])
+            print(f"{run_id} requires Codex device sign-in for its isolated sandbox.", flush=True)
+            if _run_command(login["command"]) != 0:
+                raise RuntimeError("Codex device sign-in failed.")
+            store.set_claimed_run_state(run_id, worker_id, "active")
+            started = True
+            if herdr:
+                def record_terminal(address: str, created_ms: int) -> None:
+                    store.bind_herdr_terminal(run_id, worker_id, address, created_ms)
+                    print(f"{run_id} is available in Herdr terminal {address}.", flush=True)
+
+                exit_code = run_in_herdr(herdr, run_id, execution["worktree"], execution["command"], record_terminal)
+            else:
+                exit_code = _run_command(execution["command"])
+    except (KeyError, OSError, RuntimeError, ValueError) as error:
+        print(f"{run_id}: {error}", file=sys.stderr, flush=True)
+        store.set_claimed_run_state(run_id, worker_id, "outcome_unknown" if started else "failed")
+    else:
+        if exit_code == 0:
+            state = "finished"
+        elif exit_code < 0 or exit_code in {130, 137, 143}:
+            state = "outcome_unknown"
+        else:
+            state = "failed"
+        store.set_claimed_run_state(run_id, worker_id, state)
+        print(f"{run_id}: {state} (exit code {exit_code})", flush=True)
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    enqueue = commands.add_parser("enqueue", help="Queue the initial run for a local Codex task.")
+    enqueue.add_argument("project_id")
+    enqueue.add_argument("task_id")
+    work = commands.add_parser("work", help="Process the local queue with Codex device sign-in.")
+    work.add_argument("--once", action="store_true", help="Process at most one run, then exit.")
+    work.add_argument("--herdr", help="Run the task in Herdr Core using this executable.")
+    args = parser.parse_args(argv)
+
+    dsn = os.environ.get("AGC_POSTGRES_DSN")
+    host_id = os.environ.get("AGC_HOST_ID")
+    working_folder = os.environ.get("ENV_WORKING_FOLDER")
+    if not (dsn and host_id and working_folder):
+        parser.error("Set AGC_POSTGRES_DSN, AGC_HOST_ID, and ENV_WORKING_FOLDER.")
+
+    from psycopg import OperationalError
+
+    from .postgres import IdempotencyConflict, PostgresStore
+
+    try:
+        root = controller_home()
+        registry = ProjectRegistry(root)
+        folders = ProjectFolders(working_folder)
+        store = PostgresStore(dsn)
+        store.migrate()
+        if args.command == "enqueue":
+            run = enqueue_task(store, registry, folders, host_id, args.project_id, args.task_id)
+            print(json.dumps({key: run[key] for key in ("run_id", "task_id", "host_id", "state")}))
+            return 0
+
+        if args.herdr and (not Path(args.herdr).is_absolute() or not os.access(args.herdr, os.X_OK)):
+            raise ValueError("Provide the absolute path to the Herdr Core executable.")
+        root.mkdir(parents=True, exist_ok=True)
+        with ensure_inside(root, "worker.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError("A worker already owns this controller directory.") from None
+            with store.worker_host_lock(host_id):
+                recovered = store.recover_interrupted_runs(host_id)
+                if recovered:
+                    print(f"{recovered} interrupted run(s) require manual inspection.", flush=True)
+                worker_id = uuid4().hex
+                while True:
+                    worked = process_next_run(store, registry, folders, host_id, worker_id, herdr=args.herdr)
+                    if args.once:
+                        return 0
+                    if not worked:
+                        sleep(1)
+    except KeyboardInterrupt:
+        return 130
+    except OperationalError:
+        print("Worker could not connect to PostgreSQL.", file=sys.stderr)
+    except (IdempotencyConflict, KeyError, OSError, RuntimeError, ValueError) as error:
+        print(f"Worker error: {error}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,7 +1,16 @@
+import json
 import os
+import subprocess
+import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier, Event
+from time import monotonic, sleep
+from unittest.mock import patch
 from uuid import uuid4
 
 
@@ -140,6 +149,151 @@ class PostgresStoreTests(unittest.TestCase):
         events = PostgresEventStore(self.isolated_dsn).read_after(0, project_id="project-a")
         self.assertEqual([event["data"]["state"] for event in events], ["queued", "starting"])
         self.assertTrue(all(event["run_id"] == first["run_id"] for event in events))
+
+    def test_worker_recovery_preserves_queued_and_finished_runs(self) -> None:
+        from agent_control.postgres_events import PostgresEventStore
+
+        store = self.store
+
+        def enqueue(run_id, host_id="mac-a"):
+            store.enqueue_run(
+                run_id, agent_id="codex", project_id="project-a", task_id=run_id,
+                host_id=host_id, instruction="Read the README",
+                request_scope="owner:start:project-a", idempotency_key=run_id,
+            )
+
+        for state in ("finished", "active", "starting"):
+            enqueue(state)
+            self.assertEqual(store.claim_next_run("mac-a", "worker-a")["run_id"], state)
+            if state != "starting":
+                with self.assertRaises(RuntimeError):
+                    store.set_claimed_run_state(state, "worker-b", "active")
+                store.set_claimed_run_state(state, "worker-a", "active")
+            if state == "finished":
+                with self.assertRaises(RuntimeError):
+                    store.bind_herdr_terminal(state, "worker-b", "t13", 100)
+                store.bind_herdr_terminal(state, "worker-a", "t13", 100)
+                with self.assertRaises(RuntimeError):
+                    store.bind_herdr_terminal(state, "worker-a", "t14", 101)
+                store.set_claimed_run_state(state, "worker-a", "finished")
+        enqueue("queued")
+        enqueue("other-host", "mac-b")
+        store.claim_next_run("mac-b", "worker-b")
+
+        with store.worker_host_lock("mac-a"):
+            with self.assertRaises(RuntimeError), store.worker_host_lock("mac-a"):
+                self.fail("A concurrent connection acquired the same host queue.")
+            with store.worker_host_lock("mac-b"):
+                self.assertEqual(store.recover_interrupted_runs("mac-a"), 2)
+        with store.worker_host_lock("mac-a"):
+            self.assertEqual(store.recover_interrupted_runs("mac-a"), 0)
+        self.assertEqual(store.get_run("finished")["state"], "finished")
+        self.assertEqual(store.get_run("finished")["herdr_terminal"], "t13")
+        self.assertEqual(store.get_run("finished")["herdr_created_ms"], 100)
+        self.assertEqual(store.get_run("other-host")["state"], "starting")
+        self.assertEqual(store.get_run("starting")["state"], "outcome_unknown")
+        self.assertEqual(store.get_run("active")["state"], "outcome_unknown")
+        with self.assertRaises(RuntimeError):
+            store.set_claimed_run_state("active", "worker-a", "finished")
+        self.assertEqual(store.claim_next_run("mac-a", "worker-after-restart")["run_id"], "queued")
+        self.assertIsNone(store.claim_next_run("mac-a", "worker-after-restart"))
+        events = PostgresEventStore(self.isolated_dsn).read_after(0, project_id="project-a")
+        binding = next(row for row in events if row["type"] == "run.herdr_terminal_bound")
+        self.assertEqual(binding["data"], {"address": "t13", "created_ms": 100})
+        self.assertEqual(
+            [row["data"]["state"] for row in events if row["run_id"] == "active"],
+            ["queued", "starting", "active", "outcome_unknown"],
+        )
+
+    @unittest.skipUnless(os.environ.get("AGC_TEST_WORKER_DOCKER") == "1", "Requires Docker and the runner images")
+    def test_worker_executes_sandboxed_probe_in_a_disposable_repository(self) -> None:
+        from agent_control import worker
+        from agent_control.controller import Controller
+        from agent_control.paths import project_root
+        from agent_control.projects import ProjectRegistry
+        from agent_control.runners import build_agent_invocation
+
+        subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], check=True)
+        with TemporaryDirectory(prefix="agc-worker-live-") as directory:
+            root = Path(directory).resolve()
+            repository = root / "repository"
+            state = root / "state"
+            subprocess.run(["git", "init", "-q", "-b", "main", repository], check=True)
+            marker = f"WORKER-PROBE-{uuid4().hex}"
+            (repository / "README.md").write_text(f"{marker}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", repository, "add", "README.md"], check=True)
+            subprocess.run([
+                "git", "-C", repository, "-c", "user.name=Worker Probe", "-c", "user.email=probe@example.invalid",
+                "commit", "-qm", "Initial probe",
+            ], check=True)
+            project = ProjectRegistry(state).attach(repository)
+            task = project.create("Read the test README.", agent="codex")
+            cli = [sys.executable, "-m", "agent_control.worker"]
+            env = {
+                **os.environ, "AGENT_CONTROL_HOME": str(state), "ENV_WORKING_FOLDER": str(root),
+                "AGC_POSTGRES_DSN": self.isolated_dsn, "AGC_HOST_ID": f"probe-{uuid4().hex}",
+            }
+            enqueue = [*cli, "enqueue", project.project_id, task["id"]]
+            queued = json.loads(subprocess.check_output(enqueue, env=env, cwd=project_root()))
+            self.assertEqual(queued["state"], "queued")
+            self.assertEqual(json.loads(subprocess.check_output(enqueue, env=env, cwd=project_root())), queued)
+            work = ["work", "--once"]
+            herdr = os.environ.get("AGC_TEST_HERDR")
+            if herdr:
+                work.extend(["--herdr", herdr])
+            run = self.store.get_run(queued["run_id"])
+            scope = build_agent_invocation("codex", str(repository), run=run)["command"][3]
+            agent_command = Controller.agent_command
+            probe = ["/bin/cat", "/workspace/README.md"]
+            probe_output = []
+            deadline = monotonic() + 60
+
+            def use_probe(controller, task_id, **kwargs):
+                invocation = agent_command(controller, task_id, **kwargs)
+                if kwargs["args"][0] == "exec":
+                    command = invocation["command"]
+                    invocation["command"] = [*command[:command.index("--") + 1], *probe]
+                return invocation
+
+            def run_without_login(command):
+                payload = command[command.index("--") + 1:]
+                if payload == ["codex", "login", "--device-auth"]:
+                    return 0
+                self.assertEqual(payload, probe)
+                result = subprocess.run(
+                    command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False,
+                )
+                probe_output.append(result.stdout + result.stderr)
+                return result.returncode
+
+            def wait_for_probe(seconds):
+                if monotonic() >= deadline:
+                    raise RuntimeError("The Herdr sandbox probe did not exit within 60 seconds.")
+                sleep(seconds)
+
+            worker_output = StringIO()
+            try:
+                with (
+                    patch.dict(os.environ, env),
+                    patch.object(Controller, "agent_command", use_probe),
+                    patch.object(worker, "_run_command", side_effect=run_without_login) as execute,
+                    patch("agent_control.herdr.sleep", side_effect=wait_for_probe),
+                    redirect_stdout(worker_output),
+                ):
+                    self.assertEqual(worker.main(work), 0)
+                    self.assertEqual(execute.call_args_list[0].args[0][-2:], ["login", "--device-auth"])
+            finally:
+                subprocess.run(["docker", "volume", "rm", f"agent-codex-run-{scope}"], check=False)
+            completed = self.store.get_run(queued["run_id"])
+            self.assertEqual(completed["state"], "finished", worker_output.getvalue() + "".join(probe_output))
+            worktree = project.get(task["id"])["worktree"]
+            self.assertEqual(subprocess.check_output(["git", "-C", worktree, "status", "--porcelain"]), b"")
+            if herdr:
+                self.assertIsNotNone(completed["herdr_created_ms"])
+                output = subprocess.check_output([herdr, "read", completed["herdr_terminal"]], text=True, timeout=15)
+                self.assertIn(marker, output)
+            else:
+                self.assertIn(marker, "".join(probe_output))
 
     def test_event_cursor_cannot_skip_a_concurrent_uncommitted_event(self) -> None:
         import psycopg

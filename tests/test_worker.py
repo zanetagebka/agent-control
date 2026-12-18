@@ -1,0 +1,108 @@
+import subprocess
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, call, patch
+
+from agent_control.project_folders import ProjectFolders
+from agent_control.projects import ProjectRegistry
+from agent_control.worker import enqueue_task, process_next_run
+
+
+class WorkerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory(prefix="agc-worker-")
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name).resolve()
+        approved = root / "approved"
+        repository = approved / "project"
+        repository.mkdir(parents=True)
+        self.folders = ProjectFolders(approved)
+        subprocess.run(["git", "init", "-q", "-b", "main", repository], check=True)
+        subprocess.run([
+            "git", "-C", repository, "-c", "user.name=Worker Test", "-c", "user.email=worker@example.invalid",
+            "commit", "-qm", "Initial", "--allow-empty",
+        ], check=True)
+        self.registry = ProjectRegistry(root / "state")
+        self.project = self.registry.attach(repository)
+        self.task = self.project.create("Read the task files", agent="codex")
+        self.repository = repository
+        self.store = Mock()
+        self.claim = {
+            "run_id": "run-one", "task_id": self.task["id"], "project_id": self.project.project_id,
+            "agent_id": "codex", "instruction": "Read the task files", "permissions_snapshot": {},
+        }
+        self.store.claim_next_run.return_value = self.claim
+
+    def process(self, *, herdr=None):
+        return process_next_run(self.store, self.registry, self.folders, "mac-a", "worker-a", herdr=herdr)
+
+    @patch("agent_control.worker._run_command", return_value=0)
+    def test_worktree_scope_and_permissions_come_from_the_claim(self, execute) -> None:
+        for write_access in (False, True):
+            task = self.project.create("Read the task files", agent="codex")
+            self.claim.update(task_id=task["id"], run_id=f"run-{task['id']}")
+            self.claim["permissions_snapshot"] = {"worktree_write": write_access}
+            with self.subTest(write_access=write_access):
+                self.assertTrue(self.process())
+                self.store.claim_next_run.assert_called_with("mac-a", "worker-a")
+                login, run = [entry.args[0] for entry in execute.call_args_list[-2:]]
+                self.assertEqual(login[:6], run[:6])
+                self.assertEqual(login[-2:], ["login", "--device-auth"])
+                self.assertEqual(run[5], "rw" if write_access else "ro")
+                self.assertIn("workspace-write" if write_access else "read-only", run)
+                self.assertEqual(
+                    Path(run[1]), self.repository / ".agent-sandbox" / "worktrees" / task["id"],
+                )
+                self.assertEqual(self.store.set_claimed_run_state.call_args_list[-2:], [
+                    call(self.claim["run_id"], "worker-a", "active"),
+                    call(self.claim["run_id"], "worker-a", "finished"),
+                ])
+        self.assertNotEqual(execute.call_args_list[0].args[0][3], execute.call_args_list[2].args[0][3])
+
+    @patch("agent_control.worker._run_command", return_value=1)
+    def test_device_login_failure_does_not_execute_instruction(self, execute) -> None:
+        self.assertTrue(self.process())
+        execute.assert_called_once()
+        self.store.set_claimed_run_state.assert_called_once_with("run-one", "worker-a", "failed")
+
+    @patch("agent_control.worker._run_command", return_value=0)
+    @patch("agent_control.worker.run_in_herdr")
+    def test_records_the_herdr_terminal_for_the_claimed_run(self, run_in_herdr, execute):
+        def finish(_binary, _run_id, _worktree, _command, record):
+            record("t13", 100)
+            return 0
+
+        run_in_herdr.side_effect = finish
+        self.assertTrue(self.process(herdr="/herdr-core"))
+        execute.assert_called_once()
+        self.store.bind_herdr_terminal.assert_called_once_with("run-one", "worker-a", "t13", 100)
+        self.assertEqual(self.store.set_claimed_run_state.call_args_list, [
+            call("run-one", "worker-a", "active"), call("run-one", "worker-a", "finished"),
+        ])
+
+    @patch("agent_control.worker._run_command", side_effect=[0, 130])
+    def test_interrupted_execution_is_not_replayed(self, _execute) -> None:
+        self.assertTrue(self.process())
+        self.store.set_claimed_run_state.assert_called_with("run-one", "worker-a", "outcome_unknown")
+
+    @patch("agent_control.worker._run_command")
+    def test_checkout_outside_approved_folder_is_rejected(self, execute) -> None:
+        other = self.repository.parent.parent / "other-project"
+        subprocess.run(["git", "init", "-q", "-b", "main", other], check=True)
+        outside = self.registry.attach(other)
+        task = outside.create("Read the task files", agent="codex")
+        self.claim.update(project_id=outside.project_id, task_id=task["id"])
+        self.assertTrue(self.process())
+        execute.assert_not_called()
+        self.store.set_claimed_run_state.assert_called_once_with("run-one", "worker-a", "failed")
+
+    def test_enqueue_has_a_stable_request_key_per_task(self) -> None:
+        self.store.enqueue_run.return_value = {"host_id": "mac-a"}
+        arguments = (self.store, self.registry, self.folders, "mac-a", self.project.project_id, self.task["id"])
+        enqueue_task(*arguments)
+        enqueue_task(*arguments)
+        first, second = self.store.enqueue_run.call_args_list
+        self.assertNotEqual(first.args[0], second.args[0])
+        self.assertEqual(first.kwargs, second.kwargs)
+        self.assertEqual(first.kwargs["idempotency_key"], self.task["id"])

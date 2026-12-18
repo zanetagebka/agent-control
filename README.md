@@ -135,6 +135,38 @@ Open `AGC_WEB_ORIGIN` in Safari on the iPhone. Sign in with the password you set
 
 </details>
 
+### Run a managed task from the Mac
+
+The local worker pilot uses an existing PostgreSQL database and the [Codex and proxy images](docker/README.md). To see runs in the app, share the same database and controller state.
+
+```sh
+export AGC_POSTGRES_DSN='postgresql://127.0.0.1:5432/agent_control'
+export ENV_WORKING_FOLDER="$HOME/development"
+export AGC_HOST_ID='my-mac'
+./bin/agc projects
+./bin/agc project PROJECT_ID
+./bin/agc new --agent codex "Read the README and summarize it"
+.venv/bin/python -m agent_control.worker enqueue PROJECT_ID TASK_ID
+.venv/bin/python -m agent_control.worker work --once
+```
+
+Replace `PROJECT_ID` and `TASK_ID` with the IDs printed by the CLI. The terminal prints a Codex device sign-in prompt for each run's own sandbox. After sign-in, the worker executes the task using the permissions captured when it entered the queue. Omit `--once` to poll for more jobs. The worker runs independently of the phone connection. On restart, interrupted runs are marked `outcome_unknown` and their worktrees remain available for inspection in `agc diff TASK_ID`. Submit a fresh task if you decide to run the instruction again.
+
+To view the run in Herdr, use a local Herdr Core with access to the same Docker daemon and images as the worker. Complete device sign-in in the worker's terminal. The worker prints the address of the task terminal and records it in the run's technical events. Use that address with `herdr-core read` to inspect the output. The current pilot executes the initial instruction in headless mode. Interactive messaging is planned. [Herdr Core CLI reference](https://github.com/herdrdev/herdr-core/blob/v0.1.23/docs/commands.md)
+
+```sh
+.venv/bin/python -m agent_control.worker work --once --herdr "$HOME/.local/bin/herdr-core"
+```
+
+With Docker and the images running, verify the queue, isolated runner and Herdr binding using a test database and a disposable Git repository. The test creates a separate PostgreSQL schema, mocks device sign-in and reads a fixture file in the actual container. It runs without a Codex account or a hosted model request. Remove the `AGC_TEST_HERDR` line to run the same probe directly in the terminal.
+
+```sh
+AGC_TEST_POSTGRES_DSN='postgresql://127.0.0.1:5432/agent_control_test?connect_timeout=3' \
+  AGC_TEST_WORKER_DOCKER=1 \
+  AGC_TEST_HERDR="$HOME/.local/bin/herdr-core" \
+  .venv/bin/python -m unittest tests.test_postgres.PostgresStoreTests.test_worker_executes_sandboxed_probe_in_a_disposable_repository -v
+```
+
 ### Web security rules
 
 | Boundary | Behaviour |

@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from .controller import Controller
 from .paths import ensure_inside
+from .project_folders import ProjectFolders
 from .state_store import JsonStore
 from .worktrees import belongs_to_project, run_git
 
@@ -83,6 +84,15 @@ class ProjectRegistry:
     def get(self, project_id: str) -> Controller:
         projects, _ = self.list()
         return self._controller(self._find(projects, project_id))
+
+    def get_approved(self, project_id: str, folders: ProjectFolders) -> Controller:
+        project = self.get(project_id)
+        repository = Path(project.load()["repository"])
+        if not repository.is_relative_to(folders.root):
+            raise ValueError("The registered project is outside ENV_WORKING_FOLDER.")
+        relative = repository.relative_to(folders.root)
+        folders.repository("" if relative == Path(".") else relative.as_posix())
+        return project
 
     def select(self, project_id: str) -> Controller:
         with self._store.locked():

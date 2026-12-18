@@ -1,5 +1,8 @@
 """Store and query run snapshots, queue entries, and worker claims."""
 
+from contextlib import contextmanager
+from hashlib import sha256
+
 import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -14,6 +17,17 @@ class IdempotencyConflict(Exception):
 class PostgresRunStore:
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
+
+    @contextmanager
+    def worker_host_lock(self, host_id: str):
+        """Exclusively own a host queue until this database session ends."""
+        key = int.from_bytes(sha256(f"agent-control:worker:{host_id}".encode()).digest()[:8], "big", signed=True)
+        with psycopg.connect(self.dsn) as connection:
+            acquired = connection.execute("SELECT pg_try_advisory_lock(%s::bigint)", (key,)).fetchone()[0]
+            connection.commit()
+            if not acquired:
+                raise RuntimeError("A worker already owns this host queue.")
+            yield
 
     def create_run(self, run_id: str, *, agent_id: str, project_id: str, task_id: str, host_id: str):
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
@@ -135,6 +149,58 @@ class PostgresRunStore:
             if claimed is not None:
                 self._record_run_state(connection, claimed)
             return claimed
+
+    def set_claimed_run_state(self, run_id: str, worker_id: str, state: str) -> None:
+        previous = {
+            "active": ["starting"],
+            "finished": ["active"],
+            "failed": ["starting", "active"],
+            "outcome_unknown": ["active"],
+        }[state]
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            updated = connection.execute(
+                """
+                UPDATE runs SET state = %s
+                WHERE run_id = %s AND claimed_by = %s AND state = ANY(%s)
+                RETURNING *
+                """,
+                (state, run_id, worker_id, previous),
+            ).fetchone()
+            if updated is None:
+                raise RuntimeError("The worker no longer owns this run in the expected state.")
+            self._record_run_state(connection, updated)
+
+    def recover_interrupted_runs(self, host_id: str) -> int:
+        """Mark abandoned claims after acquiring the host queue lock."""
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            interrupted = connection.execute(
+                """
+                UPDATE runs SET state = 'outcome_unknown'
+                WHERE host_id = %s AND state IN ('starting', 'active')
+                RETURNING *
+                """,
+                (host_id,),
+            ).fetchall()
+            for run in interrupted:
+                self._record_run_state(connection, run)
+            return len(interrupted)
+
+    def bind_herdr_terminal(self, run_id: str, worker_id: str, address: str, created_ms: int) -> None:
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            run = connection.execute(
+                """
+                UPDATE runs SET herdr_terminal = %s, herdr_created_ms = %s
+                WHERE run_id = %s AND claimed_by = %s AND state = 'active' AND herdr_terminal IS NULL
+                RETURNING *
+                """,
+                (address, created_ms, run_id, worker_id),
+            ).fetchone()
+            if run is None:
+                raise RuntimeError("Cannot bind a Herdr terminal to this run.")
+            append_event(
+                connection, "run.herdr_terminal_bound", {"address": address, "created_ms": created_ms},
+                project_id=run["project_id"], agent_id=run["agent_id"], task_id=run["task_id"], run_id=run_id,
+            )
 
     @staticmethod
     def _record_run_state(connection, run) -> None:
