@@ -12,9 +12,21 @@ Codex is the initial managed adapter for the phone workflow. Antigravity already
 
 Each adapter should declare the capabilities it supports, such as starting and stopping a run, reporting structured events, accepting a message, asking a blocking question, and resuming a session. The PWA should make those capabilities visible for the selected agent. Verify event attribution, restart behaviour, and sandbox permissions before exposing an adapter to the phone.
 
+## Role-based agent profiles
+
+Make **Agents** a place to manage profiles for roles such as **Ticket Implementer**, **Code Reviewer**, and **Planner**. The owner can create a custom profile with a role, a system prompt, reference documentation, and selected skills, or start from an existing profile in the agent catalog and customize a copy.
+
+Each profile has its own sandbox permission toggles. The owner can select a compatible language model and its provider, including a supported local provider, and see which runner adapter will handle the execution. A catalog profile can suggest settings. The owner grants permissions explicitly, and each new run captures the selected profile configuration and permissions for its own sandbox.
+
 ## Project-scoped skills
 
 Load project skills from the selected project's worktree, for example from its `.agents/skills` directory. The host folder used to browse and register repos grants browsing to the owner. Each run should see only its own project's skills. Verify the boundary with two projects, a host-installed skill, and a symlink pointing outside the assigned worktree.
+
+## Model Context Protocol (MCP)
+
+Let the owner register approved MCP servers and choose which tools and resources each agent profile may use. Start with read-only access to project documentation and issue context. Display the server, available capabilities, and required access when the owner configures the profile. A write-capable tool requires an explicit grant.
+
+Capture MCP permissions when each run is queued and enforce them when the agent calls a tool or reads a resource. Scope requests to the assigned project and use narrowly scoped credentials managed on the host. Require an explicit network grant for a remote MCP server. Verify that two agents with different profiles see only their granted capabilities and that a call outside the approved project is denied.
 
 ## Configurable agent workflows
 
