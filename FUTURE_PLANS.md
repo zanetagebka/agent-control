@@ -34,6 +34,12 @@ Let the owner define a workflow when starting a task from an agent's screen. For
 
 When implementation succeeds, Agent Control starts the review automatically and gives the reviewer the task description, the exact revision and diff, and any available test results. The reviewer gets a separate sandbox and its own saved permissions. The task view shows the status of each stage and the review findings. If implementation fails or is stopped, the workflow pauses before review. Retrying the handoff should create at most one review run for the same implementation result. The owner still approves any merge.
 
+## Persistent Codex sign-in on the host
+
+Let the owner connect Codex once per Mac and reuse that authorization for managed tasks until it expires or is revoked. Keep credentials under host control and give each run its own isolated worktree, session data, and permission snapshot. Evaluate an officially supported host authentication integration for the existing Codex login. A dedicated Agent Control sign-in can provide a separate credential lifecycle when the Mac's existing login cannot be reused.
+
+Verify credential refresh across consecutive and concurrent runs, clear sign-in status in the panel, and recovery after revocation. Keep credentials out of task worktrees, attachments, logs, and the phone app.
+
 ## Task errors and agent-assisted recovery
 
 Show the owner where a task failed, what the app was doing, and the relevant error in the task view. Offer an action to ask an agent to diagnose or resolve the problem. Include the failing step and relevant diagnostic output in the new request. Keep credentials and unrelated host details out of that context.
