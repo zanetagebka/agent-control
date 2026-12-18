@@ -365,6 +365,53 @@ class WebReadApiTests(unittest.TestCase):
             self.assertEqual(result.status_code, 409)
             self.assertEqual(result.json()["error"]["code"], code)
 
+    @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
+    def test_task_event_stream_resumes_after_last_event_id(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from agent_control.web import create_app
+
+        project_id = self.project_ids["project-a"]
+        task_id = "task-0001"
+        stream_path = f"/api/v1/tasks/{project_id}:{task_id}/events/stream"
+        expected_scope = {"project_id": project_id, "task_id": task_id, "limit": 100}
+
+        def read_after(cursor, **scope):
+            self.assertEqual(scope, expected_scope)
+            return [
+                {
+                    "event_id": event_id, "project_id": project_id, "task_id": task_id,
+                    "type": "agent.message", "data": {"text": "line one\nline two"},
+                }
+                for event_id in (2, 4, 6) if event_id > cursor
+            ]
+
+        with (
+            patch("agent_control.postgres_events.PostgresEventStore.read_after", side_effect=read_after) as read,
+            patch("agent_control.web_events.STREAM_SECONDS", 0.05),
+            patch("agent_control.web_events.POLL_SECONDS", 0.01),
+        ):
+            app = create_app(self.state, origin=ORIGIN, password_hash=PASSWORD_HASH, postgres_dsn="unused")
+            with TestClient(app, base_url=ORIGIN) as client:
+                self.assertEqual(client.get(stream_path).status_code, 401)
+                login = client.post("/api/v1/session", json={"password": PASSWORD}, headers={"Origin": ORIGIN})
+                self.assertEqual(login.status_code, 200)
+                self.assertEqual(client.get(stream_path, headers={"Last-Event-ID": "-2"}).status_code, 400)
+                self.assertEqual(client.get(stream_path, headers={"Last-Event-ID": str(2**63)}).status_code, 400)
+                self.assertEqual(client.get(stream_path.replace(task_id, "task-9999")).status_code, 404)
+                read.assert_not_called()
+
+                first = client.get(stream_path, params={"after": 2})
+                resumed = client.get(stream_path, params={"after": 2}, headers={"Last-Event-ID": "4"})
+                self.assertEqual(first.status_code, 200)
+                self.assertEqual(resumed.status_code, 200)
+                self.assertTrue(resumed.headers["content-type"].startswith("text/event-stream"))
+                self.assertEqual(resumed.headers["cache-control"], "no-store")
+                self.assertEqual([line for line in first.text.splitlines() if line.startswith("id:")], ["id: 4", "id: 6"])
+                self.assertEqual([line for line in resumed.text.splitlines() if line.startswith("id:")], ["id: 6"])
+                self.assertIn('"event_cursor":"6"', resumed.text)
+                self.assertIn('"text":"line one\\nline two"', resumed.text)
+
     @unittest.skipUnless(os.environ.get("AGC_TEST_POSTGRES_DSN"), "Requires a PostgreSQL test database")
     def test_reads_runs_and_resumes_events_within_a_project(self) -> None:
         import psycopg

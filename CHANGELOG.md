@@ -8,6 +8,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Added
 
+- **2026-12-18** Added live updates to task event history with replay after a connection drop.
+
 - **2026-12-18** Added a local Codex worker pilot with a host-scoped queue, per-run permission enforcement, and restart recovery.
 
 - **2026-12-18** Added optional Herdr execution for the worker pilot and recorded the terminal identity in run history.

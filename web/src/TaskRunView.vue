@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { readApi, statusLabel } from './read-api'
+import { useSession } from './session'
 
 type Run = { state: string }
-type TaskEvent = { event_id: number; type: string; created_at: string; data: { state?: string } }
-type EventPage = { events: TaskEvent[]; next_event_id: number }
+type TaskEvent = { event_cursor: string; run_id: string | null; type: string; created_at: string; data: { state?: string } }
+type EventPage = { events: TaskEvent[] }
 
 const props = defineProps<{ taskId: string; runId: string }>()
+const session = useSession()
 const state = ref('')
 const runLoading = ref(false)
 const runError = ref('')
@@ -16,8 +18,11 @@ const eventLoading = ref(false)
 const eventError = ref('')
 const hasMore = ref(true)
 const pageSize = 25
-let cursor = 0
+let cursor = 0n
+let statusUpdates = 0
 let eventsRequested = false
+let historyOpen = false
+let source: EventSource | undefined
 
 const summaries: Partial<Record<string, string>> = {
   waiting_for_decision: 'The agent is waiting for your answer.',
@@ -29,28 +34,67 @@ const summaries: Partial<Record<string, string>> = {
 const summary = computed(() => summaries[state.value])
 
 async function loadRun() {
+  const updatesAtStart = statusUpdates
   runLoading.value = true
   runError.value = ''
   try {
     const run = await readApi<Run>(`runs/${encodeURIComponent(props.runId)}`)
-    state.value = run.state
+    if (updatesAtStart === statusUpdates) state.value = run.state
   } catch (failure) {
-    runError.value = failure instanceof Error ? failure.message : 'Could not load the run.'
+    if (updatesAtStart === statusUpdates) {
+      runError.value = failure instanceof Error ? failure.message : 'Could not load the run.'
+    }
   } finally {
     runLoading.value = false
   }
 }
 
+function addEvent(event: TaskEvent) {
+  const eventId = BigInt(event.event_cursor)
+  if (eventId <= cursor) return false
+  events.value.push(event)
+  cursor = eventId
+  return true
+}
+
+function stopEvents() {
+  source?.close()
+  source = undefined
+}
+
+function startEvents() {
+  if (!historyOpen || hasMore.value || source) return
+  const url = `/api/v1/tasks/${encodeURIComponent(props.taskId)}/events/stream?after=${cursor}`
+  const stream = new EventSource(url)
+  source = stream
+  stream.onmessage = ({ data }: MessageEvent<string>) => {
+    if (source !== stream) return
+    const event = JSON.parse(data) as TaskEvent
+    if (addEvent(event) && event.run_id === props.runId && event.type === 'run.state_changed' && event.data.state) {
+      statusUpdates++
+      state.value = event.data.state
+      runError.value = ''
+    }
+  }
+  stream.onerror = () => {
+    if (source !== stream || stream.readyState !== EventSource.CLOSED) return
+    stopEvents()
+    eventError.value = 'Live updates are unavailable. Try again.'
+    void session.synchronize()
+  }
+}
+
 async function loadEvents() {
+  if (eventLoading.value) return
   eventLoading.value = true
   eventError.value = ''
   eventsRequested = true
   try {
     const params = new URLSearchParams({ after: String(cursor), limit: String(pageSize) })
     const page = await readApi<EventPage>(`tasks/${encodeURIComponent(props.taskId)}/events?${params}`)
-    events.value.push(...page.events)
-    cursor = page.next_event_id
+    for (const event of page.events) addEvent(event)
     hasMore.value = page.events.length === pageSize
+    startEvents()
   } catch (failure) {
     eventError.value = failure instanceof Error ? failure.message : 'Could not load events.'
   } finally {
@@ -59,12 +103,17 @@ async function loadEvents() {
 }
 
 function openHistory(event: Event) {
-  if (event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open && !eventsRequested) {
-    void loadEvents()
-  }
+  historyOpen = event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open
+  if (!historyOpen) stopEvents()
+  else if (!eventsRequested) void loadEvents()
+  else startEvents()
 }
 
 onMounted(() => void loadRun())
+onBeforeUnmount(() => {
+  historyOpen = false
+  stopEvents()
+})
 </script>
 
 <template>
@@ -82,7 +131,7 @@ onMounted(() => void loadRun())
     <details class="event-history" @toggle="openHistory">
       <summary>Technical events</summary>
       <ol v-if="events.length" class="event-list">
-        <li v-for="event in events" :key="event.event_id">
+        <li v-for="event in events" :key="event.event_cursor">
           <span>
             {{ event.type === 'run.state_changed' && event.data.state ? statusLabel(event.data.state) : event.type }}
           </span>

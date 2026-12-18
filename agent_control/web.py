@@ -16,6 +16,7 @@ from .paths import controller_home, project_root
 from .project_folders import ProjectFolders
 from .projects import ProjectRegistry
 from .web_agents import agent_routes
+from .web_events import MAX_EVENT_ID, resume_cursor, task_event_stream
 from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
 from .web_pwa import mount_pwa
 from .web_sessions import REMEMBERED_SESSION_SECONDS, SESSION_COOKIE, SESSION_SECONDS, LoginThrottled, OwnerSessions
@@ -248,7 +249,11 @@ def create_app(
         page = events.read_after(after, project_id=project_id, task_id=local_task_id, limit=limit)
         return {
             "events": [
-                {**event, "task_id": f"{project_id}:{event['task_id']}" if event["task_id"] is not None else None}
+                {
+                    **event,
+                    "event_cursor": str(event["event_id"]),
+                    "task_id": f"{project_id}:{event['task_id']}" if event["task_id"] is not None else None,
+                }
                 for event in page
             ],
             "next_event_id": page[-1]["event_id"] if page else after,
@@ -271,6 +276,32 @@ def create_app(
     ):
         project_id, task = get_task(task_id)
         return event_page(project_id, after, limit, local_task_id=task["id"])
+
+    @protected.get("/tasks/{task_id}/events/stream")
+    def stream_task_events(
+        task_id: str,
+        request: Request,
+        after: int = Query(default=0, ge=0, le=MAX_EVENT_ID),
+        token: str = Depends(require_session),
+    ):
+        project_id, task = get_task(task_id)
+        if events is None:
+            raise _failure(503, "database_unavailable", "PostgreSQL is unavailable")
+        try:
+            cursor = resume_cursor(after, request.headers.getlist("Last-Event-ID"))
+        except ValueError:
+            raise _failure(400, "invalid_event_cursor", "Invalid event cursor") from None
+
+        def read_page(last_id: int) -> list[dict] | None:
+            if not sessions.valid(token):
+                return None
+            try:
+                return event_page(project_id, last_id, 100, local_task_id=task["id"])["events"]
+            except OperationalError:
+                # Once the response has started, close it so the browser reconnects.
+                return None
+
+        return task_event_stream(read_page, cursor)
 
     protected.include_router(agent_routes(postgres_dsn, require_origin, _failure))
     api.include_router(protected)

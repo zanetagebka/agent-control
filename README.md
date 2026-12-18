@@ -70,7 +70,7 @@ The current web app supports owner sign-in, project registration, task and run i
 
 ### Sessions
 
-**Sessions** currently shows a placeholder. The planned view will list runs and let you open a session to follow progress, read the conversation, and send an instruction to that specific run. Task details under **Projects** already show the latest run state and a paginated **Technical events** section. Live updates and messaging are planned.
+**Sessions** currently shows a placeholder. The planned view will list runs and let you open a session to follow progress, read the conversation, and send an instruction to that specific run. Task details under **Projects** already show the latest run state and **Technical events**, with live updates at the end of the history.
 
 ### Inbox
 
@@ -80,7 +80,7 @@ The current web app supports owner sign-in, project registration, task and run i
 
 **Projects** lists repositories registered on the Mac. Use **Add project** to browse the directory the host owner approved with `ENV_WORKING_FOLDER`. Open a Git checkout and confirm **Add project** to register it. The picker can register a checkout with local edits. Registration saves its location in the controller, and later tasks use a separate worktree based on committed files.
 
-Select a project to see its tasks and filter them by status. Open a task to see its status, last update, and latest managed run. Expand **Technical events** for the task's event history. Projects registered with the local CLI share the same list. To make both interfaces see the same registry, run them with the same `AGENT_CONTROL_HOME`.
+Select a project to see its tasks and filter them by status. Open a task to see its status, last update, and latest managed run. Expand **Technical events** for the task's event history. Once you reach the end of the history, the open panel receives new events and updates the run status. If the connection drops, it resumes after the last received event. Projects registered with the local CLI share the same list. To make both interfaces see the same registry, run them with the same `AGENT_CONTROL_HOME`.
 
 ### Agents
 
