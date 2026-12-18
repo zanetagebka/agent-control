@@ -205,7 +205,7 @@ class PostgresRunStore:
                 self._record_run_state(connection, claimed)
             return claimed
 
-    def set_claimed_run_state(self, run_id: str, worker_id: str, state: str) -> None:
+    def set_claimed_run_state(self, run_id: str, worker_id: str, state: str, *, reply: str = "") -> None:
         previous = {
             "active": ["starting"],
             "finished": ["active"],
@@ -223,6 +223,12 @@ class PostgresRunStore:
             ).fetchone()
             if updated is None:
                 raise RuntimeError("The worker no longer owns this run in the expected state.")
+            if state == "finished" and reply:
+                append_event(
+                    connection, "agent.message", {"text": reply},
+                    project_id=updated["project_id"], agent_id=updated["agent_id"],
+                    task_id=updated["task_id"], run_id=run_id,
+                )
             self._record_run_state(connection, updated)
 
     def recover_interrupted_runs(self, host_id: str) -> int:

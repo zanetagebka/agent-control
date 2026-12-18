@@ -16,7 +16,7 @@ from .herdr import run_in_herdr
 from .paths import controller_home, ensure_inside
 from .project_folders import ProjectFolders
 from .projects import ProjectRegistry
-from .runners import MANAGED_AGENT_ADAPTER, WORKTREE_WRITE_DEFAULT
+from .runners import MANAGED_AGENT_ADAPTER, MAX_OUTPUT_CHARS, WORKTREE_WRITE_DEFAULT
 from .task_attachments import attachment_name
 
 
@@ -61,6 +61,7 @@ def process_next_run(
     run_id = run["run_id"]
     task_id = run["task_id"]
     started = False
+    reply = ""
     try:
         if run["agent_id"] != MANAGED_AGENT_ADAPTER:
             raise ValueError("This worker supports the registered Codex agent.")
@@ -78,13 +79,17 @@ def process_next_run(
                             file.write(content)
                     prompt += "\n\nRead-only task attachments are available in /task-attachments."
             write_access = run["permissions_snapshot"].get("worktree_write", WORKTREE_WRITE_DEFAULT)
+            reply_directory = Path(stack.enter_context(TemporaryDirectory(prefix="agc-reply-"))).resolve()
+            reply_file = reply_directory / "reply.txt"
+            reply_file.touch(mode=0o600, exist_ok=False)
             execution = project.agent_command(
                 task_id,
                 run=run,
                 attachment_directory=uploads,
+                reply_file=reply_file,
                 args=[
                     "exec", "--sandbox", "workspace-write" if write_access else "read-only",
-                    "--skip-git-repo-check", "--", prompt,
+                    "--skip-git-repo-check", "--output-last-message", "/task-reply.txt", "--", prompt,
                 ],
             )
             login = project.agent_command(task_id, run=run, args=["login", "--device-auth"])
@@ -101,6 +106,12 @@ def process_next_run(
                 exit_code = run_in_herdr(herdr, run_id, execution["worktree"], execution["command"], record_terminal)
             else:
                 exit_code = _run_command(execution["command"])
+            if exit_code == 0:
+                try:
+                    with reply_file.open("rb") as file:
+                        reply = file.read(MAX_OUTPUT_CHARS).decode("utf-8", errors="replace").replace("\x00", "\ufffd").strip()
+                except OSError as error:
+                    print(f"{run_id}: Could not read the Codex reply: {error}", file=sys.stderr, flush=True)
     except (KeyError, OSError, RuntimeError, ValueError) as error:
         print(f"{run_id}: {error}", file=sys.stderr, flush=True)
         store.set_claimed_run_state(run_id, worker_id, "outcome_unknown" if started else "failed")
@@ -111,7 +122,10 @@ def process_next_run(
             state = "outcome_unknown"
         else:
             state = "failed"
-        store.set_claimed_run_state(run_id, worker_id, state)
+        if reply:
+            store.set_claimed_run_state(run_id, worker_id, state, reply=reply)
+        else:
+            store.set_claimed_run_state(run_id, worker_id, state)
         print(f"{run_id}: {state} (exit code {exit_code})", flush=True)
     return True
 

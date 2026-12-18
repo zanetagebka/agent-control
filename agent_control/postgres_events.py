@@ -45,6 +45,18 @@ class PostgresEventStore:
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
 
+    def last_agent_reply(self, run_id: str) -> str | None:
+        with psycopg.connect(self.dsn) as connection:
+            row = connection.execute(
+                """
+                SELECT data->>'text' FROM events
+                WHERE run_id = %s AND type = 'agent.message'
+                ORDER BY event_id DESC LIMIT 1
+                """,
+                (run_id,),
+            ).fetchone()
+            return row[0] if row else None
+
     def read_after(
         self,
         event_id: int,

@@ -126,3 +126,17 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(self.process())
         self.assertEqual(len(mounted), 1)
         self.assertFalse(mounted[0].exists())
+
+    @patch("agent_control.worker._run_command")
+    def test_saves_only_the_managed_final_reply(self, execute) -> None:
+        def verify(command):
+            if command[-2:] != ["login", "--device-auth"]:
+                path = Path(command[command.index("--reply-file") + 1])
+                path.write_bytes(b"Read the file.\x00")
+            return 0
+
+        execute.side_effect = verify
+        self.assertTrue(self.process())
+        self.store.set_claimed_run_state.assert_called_with(
+            "run-one", "worker-a", "finished", reply="Read the file.\ufffd",
+        )

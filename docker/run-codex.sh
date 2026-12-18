@@ -1,11 +1,12 @@
 #!/bin/sh
 set -eu
 
-usage() { echo "Usage: $0 /absolute/path/to/worktree [--run-scope ID --worktree-access ro|rw [--attachments DIR]] -- codex [arguments]" >&2; exit 64; }
+usage() { echo "Usage: $0 /absolute/path/to/worktree [--run-scope ID --worktree-access ro|rw [--attachments DIR] [--reply-file FILE]] -- codex [arguments]" >&2; exit 64; }
 [ "$#" -ge 3 ] || usage
 worktree=$1; shift
 scope=
 attachments=
+reply_file=
 if [ "$1" = "--run-scope" ]; then
   [ "$#" -ge 6 ] && [ "$3" = "--worktree-access" ] || usage
   scope=$2
@@ -18,6 +19,13 @@ if [ "$1" = "--run-scope" ]; then
     [ "$#" -ge 4 ] && [ -d "$2" ] || usage
     attachments=$(cd "$2" && pwd -P)
     case "$attachments" in *','*|*'"'*) usage ;; esac
+    shift 2
+  fi
+  if [ "$1" = "--reply-file" ]; then
+    [ "$#" -ge 4 ] && [ -f "$2" ] && [ ! -L "$2" ] || usage
+    reply_file=$2
+    case "$reply_file" in /*) ;; *) usage ;; esac
+    case "$reply_file" in *','*|*'"'*) usage ;; esac
     shift 2
   fi
 fi
@@ -119,6 +127,9 @@ if [ -n "$scope" ]; then
     --mount "$workspace_mount" --workdir /workspace "$image" "$@"
   if [ -n "$attachments" ]; then
     set -- --mount "type=bind,source=$attachments,target=/task-attachments,readonly,$bind_option" "$@"
+  fi
+  if [ -n "$reply_file" ]; then
+    set -- --mount "type=bind,source=$reply_file,target=/task-reply.txt,$bind_option" "$@"
   fi
 else
   docker run --rm --user root --mount "$session_mount" "$image" sh -c "mkdir -p /home/sandbox/.codex && chown -R $(id -u):$(id -g) /home/sandbox/.codex"

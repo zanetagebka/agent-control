@@ -4,13 +4,14 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { readApi, statusLabel } from './read-api'
 import { useSession } from './session'
 
-type Run = { state: string }
-type TaskEvent = { event_cursor: string; run_id: string | null; type: string; created_at: string; data: { state?: string } }
+type Run = { state: string; reply: string | null }
+type TaskEvent = { event_cursor: string; run_id: string | null; type: string; created_at: string; data: { state?: string; text?: string } }
 type EventPage = { events: TaskEvent[] }
 
 const props = defineProps<{ taskId: string; runId: string }>()
 const session = useSession()
 const state = ref('')
+const reply = ref('')
 const runLoading = ref(false)
 const runError = ref('')
 const events = ref<TaskEvent[]>([])
@@ -40,7 +41,10 @@ async function loadRun() {
   runError.value = ''
   try {
     const run = await readApi<Run>(`runs/${encodeURIComponent(props.runId)}`)
-    if (updatesAtStart === statusUpdates) state.value = run.state
+    if (updatesAtStart === statusUpdates) {
+      state.value = run.state
+      reply.value = run.reply ?? ''
+    }
   } catch (failure) {
     if (updatesAtStart === statusUpdates) {
       runError.value = failure instanceof Error ? failure.message : 'Could not load the run.'
@@ -71,11 +75,13 @@ function startEvents() {
   stream.onmessage = ({ data }: MessageEvent<string>) => {
     if (source !== stream) return
     const event = JSON.parse(data) as TaskEvent
-    if (addEvent(event) && event.run_id === props.runId && event.type === 'run.state_changed' && event.data.state) {
-      statusUpdates++
-      state.value = event.data.state
-      runError.value = ''
-    }
+    if (!addEvent(event) || event.run_id !== props.runId) return
+    if (event.type === 'agent.message' && event.data.text) reply.value = event.data.text
+    if (event.type !== 'run.state_changed' || !event.data.state) return
+    statusUpdates++
+    state.value = event.data.state
+    runError.value = ''
+    if (state.value === 'finished') void loadRun()
   }
   stream.onerror = () => {
     if (source !== stream || stream.readyState !== EventSource.CLOSED) return
@@ -138,6 +144,12 @@ onBeforeUnmount(() => {
     <button class="secondary-button" type="button" :disabled="runLoading" @click="loadRun">
       Refresh run status
     </button>
+    <section class="task-conversation" aria-label="Conversation">
+      <h3>Conversation</h3>
+      <p v-if="reply" class="agent-reply">{{ reply }}</p>
+      <p v-else-if="state === 'finished'">This run has no saved reply.</p>
+      <p v-else-if="state === 'queued' || state === 'starting' || state === 'active'">Waiting for the Codex reply.</p>
+    </section>
     <details class="event-history" @toggle="openHistory">
       <summary>Technical events</summary>
       <ol v-if="events.length" class="event-list">

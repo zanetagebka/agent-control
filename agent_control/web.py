@@ -250,6 +250,7 @@ def create_app(
             "task_id": f"{project_id}:{task_id}",
             "agent_id": run["agent_id"],
             "state": run["state"],
+            "reply": events.last_agent_reply(run_id) if run["state"] == "finished" else None,
             "is_current": runs.latest_task_runs(project_id, [task_id]).get(task_id) == run_id,
         }
 

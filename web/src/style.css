@@ -52,6 +52,8 @@ select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit
 .data-list small { color: var(--muted); }
 .task-status, select { text-transform: capitalize; }
 .run-details { display: grid; gap: .65rem; }
+.task-conversation { display: grid; gap: .65rem; }
+.agent-reply { white-space: pre-wrap; overflow-wrap: anywhere; }
 .event-history { border-top: 1px solid var(--border); padding-top: .65rem; }
 .event-history summary { cursor: pointer; min-height: 2.75rem; align-content: center; }
 .event-list { display: grid; gap: .65rem; margin: .4rem 0 .7rem; padding-left: 1.4rem; overflow-wrap: anywhere; }
