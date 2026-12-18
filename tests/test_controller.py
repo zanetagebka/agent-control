@@ -107,6 +107,19 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(controller.list(), [])
         self.assertEqual(change.read_text(encoding="utf-8"), "Unsaved work\n")
 
+    def test_task_branch_names_preserve_legacy_and_conflicting_branches(self) -> None:
+        controller, _, _ = self.make_fixture()
+        repo = self.make_repository()
+        controller.attach_repository(repo)
+        run_git(repo, ["branch", "agent/task-0001"])
+        first = controller.start_task("Implement toolbar")
+        self.assertEqual(first["branch"], "agent/task-implement-toolbar")
+        run_git(repo, ["branch", "agent/task-implement-toolbar-0002"])
+        second = controller.start_task("Implement toolbar")
+        self.assertEqual(second["branch"], "agent/task-implement-toolbar-0002-2")
+        self.assertEqual(run_git(repo, ["rev-parse", "agent/task-0001"]), first["baseCommit"])
+        self.assertEqual(run_git(Path(first["worktree"]), ["branch", "--show-current"]), first["branch"])
+
     def test_setup_detects_and_persists_project_test_and_preview_configuration(self) -> None:
         controller, _, _ = self.make_fixture()
         repo = self.make_repository()

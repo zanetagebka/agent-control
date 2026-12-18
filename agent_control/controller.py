@@ -673,7 +673,7 @@ class Controller:
             repository = state.get("repository")
             if not repository:
                 raise RuntimeError("Attach a Git repository before running a task.")
-            worktree, branch, base_commit = create_task_worktree(repository, task["id"])
+            worktree, branch, base_commit = create_task_worktree(repository, task["id"], task["description"])
             task["worktree"] = worktree
             task["branch"] = branch
             task["baseCommit"] = base_commit

@@ -7,8 +7,11 @@ around mutations that also update task state.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
+import unicodedata
+from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -61,7 +64,33 @@ def prepare_project_sandbox(repository: Path) -> None:
             handle.write(f"{prefix}{ignored_entry}\n")
 
 
-def create_task_worktree(repository: str, task_id: str) -> tuple[str, str, str]:
+def _create_task_branch(repository: Path, worktree: Path, task_id: str, description: str, base: str) -> str:
+    title = description.splitlines()[0] if description else ""
+    ascii_title = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_title.lower()).strip("-")[:48].rstrip("-")
+    preferred = f"agent/task-{slug}" if slug else f"agent/{task_id}"
+    suffix = task_id.removeprefix("task-")
+    for attempt in count():
+        if attempt == 0:
+            branch = preferred
+        elif attempt == 1:
+            branch = f"{preferred}-{suffix}"
+        else:
+            branch = f"{preferred}-{suffix}-{attempt}"
+        ref = f"refs/heads/{branch}"
+        if _git(repository, ["show-ref", "--verify", "--quiet", ref]).returncode == 0:
+            continue
+        args = ["worktree", "add", "-b", branch, str(worktree), base]
+        created = _git(repository, args)
+        if created.returncode == 0:
+            return branch
+        # Another process can create the ref after our check. Never overwrite it.
+        if not worktree.exists() and _git(repository, ["show-ref", "--verify", "--quiet", ref]).returncode == 0:
+            continue
+        raise RuntimeError(f"Git command failed: git {' '.join(args)}\n{created.stderr.strip()}")
+
+
+def create_task_worktree(repository: str, task_id: str, description: str) -> tuple[str, str, str]:
     """Return the canonical worktree path, task branch, and base commit."""
     repo = Path(repository)
     if repo.resolve(strict=True) != repo:
@@ -78,14 +107,16 @@ def create_task_worktree(repository: str, task_id: str) -> tuple[str, str, str]:
         raise RuntimeError("The registered checkout has changed location.")
     prepare_project_sandbox(repo)
     worktrees_root = _worktrees_root(repo)
-    worktree = ensure_inside(worktrees_root, task_id)
-    branch = f"agent/{task_id}"
-    run_git(repository, ["worktree", "add", "-b", branch, str(worktree), "HEAD"])
+    worktree = worktrees_root / task_id
+    if worktree.parent != worktrees_root or worktree.exists() or worktree.is_symlink():
+        raise RuntimeError("The task worktree path is already in use or outside the sandbox.")
+    base = run_git(repository, ["rev-parse", "HEAD"])
+    branch = _create_task_branch(repo, worktree, task_id, description, base)
     canonical = worktree.resolve()
     git_root = Path(run_git(canonical, ["rev-parse", "--show-toplevel"])).resolve()
     if git_root != canonical or not canonical.is_relative_to(worktrees_root):
         raise RuntimeError("Git created a worktree outside the project sandbox.")
-    return str(canonical), branch, run_git(repository, ["rev-parse", "HEAD"])
+    return str(canonical), branch, base
 
 
 def review_snapshot(worktree: str, base_commit: str | None) -> dict[str, Any]:

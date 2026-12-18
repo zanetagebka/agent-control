@@ -34,6 +34,7 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Fixed
 
+- **2026-12-18** Named task branches from their descriptions and preserved existing branches on name collisions.
 - **2026-12-17** Removed the focus outline from page headings while retaining keyboard focus indicators on interactive controls.
 
 ### Security
