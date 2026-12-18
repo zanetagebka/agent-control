@@ -34,6 +34,12 @@ Let the owner define a workflow when starting a task from an agent's screen. For
 
 When implementation succeeds, Agent Control starts the review automatically and gives the reviewer the task description, the exact revision and diff, and any available test results. The reviewer gets a separate sandbox and its own saved permissions. The task view shows the status of each stage and the review findings. If implementation fails or is stopped, the workflow pauses before review. Retrying the handoff should create at most one review run for the same implementation result. The owner still approves any merge.
 
+## Task errors and agent-assisted recovery
+
+Show the owner where a task failed, what the app was doing, and the relevant error in the task view. Offer an action to ask an agent to diagnose or resolve the problem. Include the failing step and relevant diagnostic output in the new request. Keep credentials and unrelated host details out of that context.
+
+The owner reviews the proposed recovery and its permission scope before starting it. Preserve the original task history and distinguish retrying a failed step from asking an agent to propose a fix. Recovery cannot expand the agent's permissions or change the owner's branches without approval.
+
 ## Browser checks after implementation
 
 Give each agent a **Browser access to the task preview** permission, off by default. When enabled for a run, the implementing agent can invoke a script that opens the task's isolated preview in `agent-browser` and runs browser checks before handing the result to the reviewer. Start with the existing static preview. Attach the check result and any screenshots to the revision that was checked.
