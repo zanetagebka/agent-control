@@ -74,7 +74,7 @@ The web app supports owner sign-in, project registration, task submission, task 
 
 ### Inbox
 
-**Inbox** currently shows a placeholder. It will link to sessions that have an unread reply, a blocking question, a request to change permissions, an error, or changes ready for review. The conversation remains in the session. Answering a question records a decision for the run that asked it. Granting a permission or approving changes requires a separate owner action.
+**Inbox** links to sessions with a new agent reply, a failed turn, or an unknown outcome. Open the session to view the result and clear that entry. A later result can bring the session back to Inbox. Blocking questions, permission requests, and review notifications are planned.
 
 ### Projects
 

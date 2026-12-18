@@ -19,6 +19,10 @@ class SessionMessage(BaseModel):
     text: str = Field(min_length=1, max_length=4000)
 
 
+class SeenTurn(BaseModel):
+    run_id: str = Field(min_length=1, max_length=128)
+
+
 def conversation_routes(runs, registry, folders, host_id, require_origin, failure) -> APIRouter:
     from psycopg.errors import UniqueViolation
 
@@ -71,15 +75,14 @@ def conversation_routes(runs, registry, folders, host_id, require_origin, failur
             "updated_at": row.get("updated_at", row.get("created_at")),
         }
 
-    @router.get("/sessions")
-    def list_sessions(project_id: str | None = None, offset: int = Query(default=0, ge=0)):
+    def session_page(project_id: str | None, offset: int, *, attention_only: bool = False):
         entries, _ = registry.list()
         eligible = [
             entry["project_id"] for entry in entries
             if (project_id is None or entry["project_id"] == project_id)
             and Path(entry["repository"]).is_relative_to(folders.root)
         ]
-        rows = store.list(eligible, offset=offset) if eligible else []
+        rows = store.list(eligible, offset=offset, attention_only=attention_only) if eligible else []
         projects = {}
         sessions = []
         for row in rows[:50]:
@@ -90,8 +93,24 @@ def conversation_routes(runs, registry, folders, host_id, require_origin, failur
             except (KeyError, OSError, ValueError):
                 continue
             project = projects[identifier]
-            sessions.append(view(row, Path(project.load()["repository"]).name, task_context(project, row["task_id"])))
+            task = task_context(project, row["task_id"])
+            if not attention_only or task is not None:
+                sessions.append(view(row, Path(project.load()["repository"]).name, task))
         return {"sessions": sessions, "next_offset": offset + 50 if len(rows) > 50 else None}
+
+    @router.get("/sessions")
+    def list_sessions(project_id: str | None = None, offset: int = Query(default=0, ge=0)):
+        return session_page(project_id, offset)
+
+    @router.get("/inbox")
+    def inbox(offset: int = Query(default=0, ge=0)):
+        return session_page(None, offset, attention_only=True)
+
+    @router.post("/sessions/{session_id}/seen", status_code=204, dependencies=[Depends(require_origin)])
+    def mark_seen(session_id: str, body: SeenTurn):
+        row, project = get_session(session_id)
+        if task_context(project, row["task_id"]) is not None:
+            store.mark_seen(session_id, body.run_id)
 
     @router.post("/projects/{project_id}/sessions", status_code=201, dependencies=[Depends(require_origin)])
     def create_session(project_id: str, request: Request):

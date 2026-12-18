@@ -77,6 +77,11 @@ class PostgresStoreTests(unittest.TestCase):
             self.assertEqual(claimed["run_id"], run_id)
             self.store.set_claimed_run_state(run_id, "worker-a", "active")
             self.store.set_claimed_run_state(run_id, "worker-a", "finished", reply=reply)
+        self.assertEqual([row["session_id"] for row in sessions.list(["project-a"], attention_only=True)], ["session-a"])
+        sessions.mark_seen("session-a", "other")
+        self.assertEqual([row["session_id"] for row in sessions.list(["project-a"], attention_only=True)], ["session-a"])
+        sessions.mark_seen("session-a", "legacy")
+        self.assertEqual(sessions.list(["project-a"], attention_only=True), [])
         self.store.enqueue_run(
             "follow-up", agent_id="codex", project_id="project-a", task_id="task-0001", host_id="mac-a",
             instruction="Continue", request_scope="owner:message:session-a", idempotency_key="send",
@@ -84,6 +89,12 @@ class PostgresStoreTests(unittest.TestCase):
         self.assertEqual([row["run_id"] for row in sessions.turns("project-a", "task-0001")], ["follow-up", "legacy"])
         self.assertEqual([row["reply"] for row in sessions.context("project-a", "task-0001", "follow-up")], ["first reply"])
         self.assertEqual({row["session_id"] for row in sessions.list(["project-b"])}, {"session-c"})
+        self.assertEqual(self.store.claim_next_run("mac-a", "worker-a")["run_id"], "follow-up")
+        self.store.set_claimed_run_state("follow-up", "worker-a", "failed")
+        sessions.mark_seen("session-a", "legacy")
+        self.assertEqual(sessions.list(["project-a"], attention_only=True)[0]["state"], "failed")
+        sessions.mark_seen("session-a", "follow-up")
+        self.assertEqual(sessions.list(["project-a"], attention_only=True), [])
 
     def test_settings_and_run_snapshots_persist_independently(self) -> None:
         from agent_control.postgres import PermissionsVersionMismatch, PostgresStore

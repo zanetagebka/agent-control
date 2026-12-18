@@ -622,6 +622,14 @@ class WebReadApiTests(unittest.TestCase):
                 row["task_id"] = task["id"]
                 store.turns.return_value = [{"reply": "Earlier reply", "run_id": "legacy", "state": "finished"}]
                 self.assertEqual(client.get(path).json()["turns"][0]["reply"], "Earlier reply")
+                store.list.return_value = [{**row, "state": "finished"}]
+                inbox = client.get("/api/v1/inbox").json()["sessions"]
+                self.assertEqual(inbox[0]["session_id"], sid)
+                self.assertEqual(inbox[0]["project_name"], "project-a")
+                self.assertTrue(store.list.call_args.kwargs["attention_only"])
+                self.assertEqual(client.post(f"{path}/seen", json={"run_id": "legacy"}).status_code, 403)
+                self.assertEqual(client.post(f"{path}/seen", headers=origin, json={"run_id": "legacy"}).status_code, 204)
+                store.mark_seen.assert_called_once_with(sid, "legacy")
                 pending.return_value = True
                 self.assertEqual(client.post(send, headers=key, json=text).status_code, 409)
                 enqueue.assert_not_called()

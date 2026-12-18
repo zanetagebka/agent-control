@@ -33,23 +33,51 @@ class PostgresConversationStore:
                 "SELECT * FROM project_sessions WHERE session_id = %s", (session_id,),
             ).fetchone()
 
-    def list(self, project_ids: list[str], *, offset: int = 0):
+    def list(self, project_ids: list[str], *, offset: int = 0, attention_only: bool = False):
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             return connection.execute(
                 """
                 SELECT sessions.*, latest.state, COALESCE(latest.created_at, sessions.created_at) AS updated_at
                 FROM project_sessions AS sessions
                 LEFT JOIN LATERAL (
-                    SELECT state, created_at FROM runs
+                    SELECT run_id, state, created_at FROM runs
                     WHERE project_id = sessions.project_id AND task_id = sessions.task_id AND state IS NOT NULL
                     ORDER BY created_at DESC, run_id DESC LIMIT 1
                 ) AS latest ON true
                 WHERE sessions.project_id = ANY(%s)
+                  AND (NOT %s OR (
+                      sessions.last_seen_run_id IS DISTINCT FROM latest.run_id
+                      AND (
+                          latest.state IN ('failed', 'outcome_unknown')
+                          OR (latest.state = 'finished' AND EXISTS (
+                              SELECT 1 FROM events
+                              WHERE run_id = latest.run_id AND type = 'agent.message'
+                          ))
+                      )
+                  ))
                 ORDER BY updated_at DESC, sessions.session_id DESC
                 LIMIT 51 OFFSET %s
                 """,
-                (project_ids, offset),
+                (project_ids, attention_only, offset),
             ).fetchall()
+
+    def mark_seen(self, session_id: str, run_id: str) -> None:
+        with psycopg.connect(self.dsn) as connection:
+            connection.execute(
+                """
+                UPDATE project_sessions AS sessions SET last_seen_run_id = %s
+                WHERE sessions.session_id = %s AND sessions.last_seen_run_id IS DISTINCT FROM %s
+                  AND EXISTS (
+                      SELECT 1 FROM (
+                          SELECT run_id, state FROM runs
+                          WHERE project_id = sessions.project_id AND task_id = sessions.task_id AND state IS NOT NULL
+                          ORDER BY created_at DESC, run_id DESC LIMIT 1
+                      ) AS latest
+                      WHERE latest.run_id = %s AND latest.state IN ('finished', 'failed', 'outcome_unknown')
+                  )
+                """,
+                (run_id, session_id, run_id, run_id),
+            )
 
     def attach(self, session_id: str, project_id: str, task_id: str):
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:

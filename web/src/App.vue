@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import AddProjectView from './AddProjectView.vue'
 import AgentsView from './AgentsView.vue'
 import ConversationSessions from './ConversationSessions.vue'
+import InboxView from './InboxView.vue'
 import ProjectsView from './ProjectsView.vue'
 import { useSession } from './session'
 
@@ -173,9 +174,7 @@ onUnmounted(() => {
         <ProjectsView v-else-if="screen === 'projects'" :key="projectId" :project-id="projectId" :task-id="taskId" />
         <AgentsView v-else-if="screen === 'agents'" />
         <ConversationSessions v-else-if="screen === 'sessions'" :key="conversationId" :session-id="conversationId" />
-        <section v-else class="panel">
-          <p>Questions that need your answer will appear here.</p>
-        </section>
+        <InboxView v-else />
       </template>
     </main>
   </div>

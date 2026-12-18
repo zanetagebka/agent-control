@@ -45,6 +45,7 @@ let alive = true
 let loadingDetails = false
 let createKey: string | undefined
 let messageKey: string | undefined
+let seenRun: string | undefined
 
 function sessionHref(id: string) {
   return `#sessions/${encodeURIComponent(id)}`
@@ -95,6 +96,16 @@ async function loadDetails() {
       older.value = updated.next_offset
     }
     details.value = updated
+    const latest = updated.turns.at(-1)
+    if (latest && latest.run_id !== seenRun && document.visibilityState === 'visible'
+      && (latest.reply || ['failed', 'outcome_unknown'].includes(latest.state))) {
+      try {
+        await post(`${detailsPath()}/seen`, { run_id: latest.run_id })
+        seenRun = latest.run_id
+      } catch {
+        // A failed receipt leaves the entry in Inbox.
+      }
+    }
   } finally {
     loadingDetails = false
   }
@@ -183,19 +194,25 @@ async function initialize() {
   loading.value = false
 }
 
+function refreshVisible() {
+  if (!busy.value && details.value && document.visibilityState === 'visible') {
+    void loadDetails().catch(() => undefined)
+  }
+}
+
 onMounted(() => {
   void initialize()
   if (props.sessionId) {
+    document.addEventListener('visibilitychange', refreshVisible)
     timer = window.setInterval(() => {
-      if (!busy.value && turnPending.value && document.visibilityState === 'visible') {
-        void loadDetails().catch(() => undefined)
-      }
+      if (turnPending.value) refreshVisible()
     }, 4000)
   }
 })
 
 onUnmounted(() => {
   alive = false
+  document.removeEventListener('visibilitychange', refreshVisible)
   window.clearInterval(timer)
 })
 </script>

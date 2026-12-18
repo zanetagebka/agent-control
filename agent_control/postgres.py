@@ -25,6 +25,7 @@ _MIGRATIONS = (
     (12, "0012_agent_reply_lookup.sql"),
     (13, "0013_task_attachments.sql"),
     (14, "0014_project_sessions.sql"),
+    (15, "0015_session_attention.sql"),
 )
 
 
