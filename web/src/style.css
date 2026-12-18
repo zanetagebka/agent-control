@@ -83,6 +83,29 @@ select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit
 .permission-option input:disabled { opacity: .6; cursor: default; }
 .navigation a { display: flex; align-items: center; justify-content: center; min-height: 2.75rem; padding: .35rem; text-decoration: none; border-radius: .5rem; color: var(--muted); font-weight: 600; }
 .navigation a[aria-current="page"] { color: var(--accent); background: #233948; }
+.navigation-count {
+  display: inline-grid;
+  min-width: 1.35rem;
+  height: 1.35rem;
+  place-items: center;
+  margin-left: .35rem;
+  padding: 0 .25rem;
+  border-radius: 999px;
+  color: #101821;
+  background: #ffbd69;
+  font-size: .72rem;
+  font-weight: 750;
+}
+.inbox-summary { margin-bottom: .8rem; }
+.inbox-item-title { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.attention-indicator {
+  flex: 0 0 .7rem;
+  width: .7rem;
+  height: .7rem;
+  border-radius: 50%;
+  background: #ffbd69;
+  box-shadow: 0 0 0 3px #ffbd6928;
+}
 
 @media (min-width: 700px) {
   .workspace-signed-in { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 2rem; }

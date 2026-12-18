@@ -61,6 +61,28 @@ class PostgresConversationStore:
                 (project_ids, attention_only, offset),
             ).fetchall()
 
+    def count_attention(self, project_ids: list[str]) -> int:
+        if not project_ids:
+            return 0
+        with psycopg.connect(self.dsn) as connection:
+            return connection.execute(
+                """
+                SELECT count(*) FROM project_sessions AS sessions
+                JOIN LATERAL (
+                    SELECT run_id, state FROM runs
+                    WHERE project_id = sessions.project_id AND task_id = sessions.task_id AND state IS NOT NULL
+                    ORDER BY created_at DESC, run_id DESC LIMIT 1
+                ) AS latest ON true
+                WHERE sessions.project_id = ANY(%s)
+                  AND sessions.last_seen_run_id IS DISTINCT FROM latest.run_id
+                  AND (latest.state IN ('failed', 'outcome_unknown') OR
+                       (latest.state = 'finished' AND EXISTS (
+                           SELECT 1 FROM events WHERE run_id = latest.run_id AND type = 'agent.message'
+                       )))
+                """,
+                (project_ids,),
+            ).fetchone()[0]
+
     def mark_seen(self, session_id: str, run_id: str) -> None:
         with psycopg.connect(self.dsn) as connection:
             connection.execute(

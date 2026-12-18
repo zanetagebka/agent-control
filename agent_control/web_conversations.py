@@ -98,13 +98,26 @@ def conversation_routes(runs, registry, folders, host_id, require_origin, failur
                 sessions.append(view(row, Path(project.load()["repository"]).name, task))
         return {"sessions": sessions, "next_offset": offset + 50 if len(rows) > 50 else None}
 
+    def eligible_project_ids():
+        return [
+            entry["project_id"] for entry in registry.list()[0]
+            if Path(entry["repository"]).is_relative_to(folders.root)
+        ]
+
     @router.get("/sessions")
     def list_sessions(project_id: str | None = None, offset: int = Query(default=0, ge=0)):
         return session_page(project_id, offset)
 
     @router.get("/inbox")
     def inbox(offset: int = Query(default=0, ge=0)):
-        return session_page(None, offset, attention_only=True)
+        result = session_page(None, offset, attention_only=True)
+        if offset == 0:
+            result["pending_count"] = store.count_attention(eligible_project_ids())
+        return result
+
+    @router.get("/inbox/count")
+    def inbox_count():
+        return {"pending_count": store.count_attention(eligible_project_ids())}
 
     @router.post("/sessions/{session_id}/seen", status_code=204, dependencies=[Depends(require_origin)])
     def mark_seen(session_id: str, body: SeenTurn):
