@@ -70,7 +70,7 @@ The web app supports owner sign-in, project registration, task submission, task 
 
 ### Sessions
 
-**Sessions** lists conversations with their project names. Under **New session**, choose a project and attach one of its tasks. **Send message** queues a Codex turn. The first turn prepares the task worktree. Follow-ups use the same worktree and start a fresh isolated run with a new permission snapshot. Each run receives the current message, the task description, and excerpts from up to five recent completed turns. When you attach a task that already has run history, its earlier replies are visible in the conversation. Agent Control keeps the full recorded messages available in the session and lets you load older messages on demand. Preview controls are planned.
+**Sessions** lists conversations with their project names. Under **New session**, choose a project and attach one of its tasks. **Send message** queues a Codex turn. The session reports when the message is queued, when Agent Control creates the task worktree and sandbox, and when Codex is working or finished. The first turn creates a separate Git worktree. Follow-ups use the same worktree and start a fresh isolated run with a new permission snapshot. Each run receives the current message, the task description, and excerpts from up to five recent completed turns. When you attach a task that already has run history, its earlier replies are visible in the conversation. Agent Control keeps the full recorded messages available in the session and lets you load older messages on demand. Once a task has a configured static build, use **Start preview** to serve its output read-only from that task's worktree, then select **Open preview**. The preview URL must use a separate private HTTPS origin configured through `AGC_PREVIEW_ORIGIN`, routed to the host's local preview port `4173`. A different HTTPS port on the Mac's Tailscale hostname works for testing. For a permanent setup, use a separate private hostname from the panel.
 
 ### Inbox
 
@@ -243,11 +243,12 @@ See [SECURITY.md](SECURITY.md) for security reporting and [FUTURE_PLANS.md](FUTU
    ```
    Project settings live in the controller state and are never committed to the target repository. Dynamic server previews, databases, and unsupported runtimes remain project-specific; use their own safe local preview workflow.
 
-5. *(Optional, for private phone previews)* On the preview hostname, expose `127.0.0.1:4173` inside your private Tailscale tailnet:
+5. *(Optional, for private phone previews)* For a quick test, expose the local preview on a second HTTPS port in your tailnet, then set `AGC_PREVIEW_ORIGIN` to that origin before starting the launcher:
    ```sh
-   tailscale serve --bg 4173
-   tailscale serve status
+   tailscale serve --bg --https=8443 4173
+   export AGC_PREVIEW_ORIGIN='https://<this-Mac-tailnet-hostname>:8443'
    ```
+   The launcher accepts that exact port only when it is configured to proxy to `http://127.0.0.1:4173`. For a permanent setup, use a separate private hostname for the preview. In a session, **Start preview** selects the attached task's static build, and **Open preview** opens its preview origin.
    *(Disable anytime with `tailscale serve --https=443 off` or `tailscale serve reset`.)*
 
 ---

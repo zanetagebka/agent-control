@@ -83,6 +83,7 @@ def create_app(
     working_folder: str | Path | None = None,
     host_id: str | None = None,
     remote_codex_sign_in: bool = False,
+    preview_origin: str | None = None,
 ) -> FastAPI:
     parsed = urlsplit(origin)
     if (
@@ -93,6 +94,14 @@ def create_app(
         or parsed.password is not None
     ):
         raise ValueError("AGC_WEB_ORIGIN must be an HTTPS origin without a path")
+    preview = urlsplit(preview_origin) if preview_origin else None
+    if preview_origin and (
+        preview.scheme != "https"
+        or not preview.hostname
+        or preview_origin != f"https://{preview.netloc}"
+        or preview.netloc == parsed.netloc
+    ):
+        raise ValueError("AGC_PREVIEW_ORIGIN must be a separate HTTPS origin from AGC_WEB_ORIGIN.")
     sessions = OwnerSessions(password_hash, Path(root))
     registry = ProjectRegistry(root)
     folders = ProjectFolders(working_folder) if working_folder is not None else None
@@ -347,7 +356,9 @@ def create_app(
         ))
     if runs is not None and folders is not None and host_id:
         protected.include_router(task_routes(runs, registry, folders, host_id, require_origin, _failure))
-        protected.include_router(conversation_routes(runs, registry, folders, host_id, require_origin, _failure))
+        protected.include_router(conversation_routes(
+            runs, registry, folders, host_id, require_origin, _failure, preview_origin=preview_origin,
+        ))
     api.include_router(protected)
     app.include_router(api)
     if pwa_directory is not None:
@@ -384,6 +395,7 @@ def main() -> None:
             working_folder=working_folder,
             host_id=os.environ.get("AGC_HOST_ID"),
             remote_codex_sign_in=os.environ.get("AGC_REMOTE_CODEX_SIGN_IN") == "1",
+            preview_origin=os.environ.get("AGC_PREVIEW_ORIGIN"),
         )
     except (ValueError, OSError) as error:
         raise SystemExit(str(error)) from None

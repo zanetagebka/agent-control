@@ -35,6 +35,9 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Changed
 
+- **2026-12-18** Session details show when a turn is queued, creating a task worktree, preparing its sandbox, running, or finished.
+- **2026-12-18** Render safe HTTP links in agent replies as clickable links and label sandbox-only paths as unavailable from the phone.
+- **2026-12-18** Add a session action to start a task's read-only static preview and open it through a separately configured private HTTPS origin.
 - **2026-12-18** Saving a task in Projects now keeps it in the backlog until an explicit start.
 - **2026-12-18** The web process requires `ENV_WORKING_FOLDER` to define the directory available to the project picker.
 - **2026-12-17** Standardized application text and agent instructions in English.

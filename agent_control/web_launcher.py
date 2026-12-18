@@ -23,6 +23,7 @@ from .web_postgres import local_postgres
 
 BACKEND_PORT = 8765
 BACKEND_TARGET = f"http://127.0.0.1:{BACKEND_PORT}"
+PREVIEW_TARGET = "http://127.0.0.1:4173"
 
 
 def _tailscale_json(*args: str) -> dict:
@@ -52,7 +53,23 @@ def _origin(configured: str | None) -> tuple[str, str, int]:
     return origin, hostname, parsed.port or 443
 
 
-def _panel_is_served(config: dict, hostname: str, port: int) -> bool:
+def _preview_port(configured: str | None, hostname: str, panel_port: int) -> int | None:
+    if not configured:
+        return None
+    parsed = urlsplit(configured)
+    if (
+        parsed.scheme != "https"
+        or configured != f"https://{parsed.netloc}"
+    ):
+        raise RuntimeError("AGC_PREVIEW_ORIGIN must be an HTTPS origin without a path.")
+    if parsed.hostname != hostname:
+        return None
+    if (parsed.port or 443) == panel_port:
+        raise RuntimeError("AGC_PREVIEW_ORIGIN must use a different HTTPS port from the panel.")
+    return parsed.port or 443
+
+
+def _panel_is_served(config: dict, hostname: str, port: int, preview_port: int | None = None) -> bool:
     """Reuse the panel route and reject conflicting routes or Funnel."""
     host_port = f"{hostname}:{port}"
     panels = 0
@@ -60,11 +77,23 @@ def _panel_is_served(config: dict, hostname: str, port: int) -> bool:
         if any(active and name.startswith(f"{hostname}:") for name, active in (item.get("AllowFunnel") or {}).items()):
             raise RuntimeError("This Tailscale hostname has Funnel enabled. Use a private hostname for Agent Control.")
         tcp = (item.get("TCP") or {}).get(str(port))
+        preview_tcp = (item.get("TCP") or {}).get(str(preview_port)) if preview_port else None
         web = item.get("Web") or {}
         for name, site in web.items():
             if not name.startswith(f"{hostname}:"):
                 continue
             handlers = site.get("Handlers") or {}
+            if preview_port and name == f"{hostname}:{preview_port}":
+                if (
+                    set(handlers) != {"/"}
+                    or handlers["/"].get("Proxy") != PREVIEW_TARGET
+                    or not preview_tcp
+                    or preview_tcp.get("HTTPS") is not True
+                ):
+                    raise RuntimeError(
+                        "The configured preview route must proxy HTTPS to http://127.0.0.1:4173."
+                    )
+                continue
             if (
                 name != host_port
                 or set(handlers) != {"/"}
@@ -76,9 +105,35 @@ def _panel_is_served(config: dict, hostname: str, port: int) -> bool:
             panels += 1
         if tcp is not None and host_port not in web:
             raise RuntimeError(f"Tailscale port {port} is already in use.")
+        if preview_tcp is not None and f"{hostname}:{preview_port}" not in web:
+            raise RuntimeError(f"Tailscale preview port {preview_port} is already in use.")
     if panels > 1:
         raise RuntimeError("Multiple Tailscale routes match the panel.")
     return panels == 1
+
+
+def _preview_is_served(config: dict, hostname: str, port: int) -> bool:
+    host_port = f"{hostname}:{port}"
+    routes = 0
+    for item in (config, *(config.get("Foreground") or {}).values()):
+        tcp = (item.get("TCP") or {}).get(str(port))
+        site = (item.get("Web") or {}).get(host_port)
+        if site is None:
+            if tcp is not None:
+                raise RuntimeError(f"Tailscale preview port {port} is already in use.")
+            continue
+        handlers = site.get("Handlers") or {}
+        if (
+            set(handlers) != {"/"}
+            or handlers["/"].get("Proxy") != PREVIEW_TARGET
+            or not tcp
+            or tcp.get("HTTPS") is not True
+        ):
+            raise RuntimeError(f"Tailscale preview port {port} must proxy to {PREVIEW_TARGET}.")
+        routes += 1
+    if routes > 1:
+        raise RuntimeError("Multiple Tailscale routes match the preview.")
+    return routes == 1
 
 
 def _build_frontend(root: Path) -> None:
@@ -149,7 +204,8 @@ def _api_health(host: str) -> int | None:
 
 def _launch(root: Path, state: Path, working_folder: Path) -> int:
     origin, hostname, port = _origin(os.environ.get("AGC_WEB_ORIGIN"))
-    _panel_is_served(_tailscale_json("serve", "status"), hostname, port)
+    preview_port = _preview_port(os.environ.get("AGC_PREVIEW_ORIGIN"), hostname, port)
+    _panel_is_served(_tailscale_json("serve", "status"), hostname, port, preview_port)
     with socket.socket() as probe:
         probe.settimeout(1)
         if probe.connect_ex(("127.0.0.1", BACKEND_PORT)) == 0:
@@ -180,13 +236,21 @@ def _launch(root: Path, state: Path, working_folder: Path) -> int:
             worker_command.extend(["--herdr", herdr])
         worker = stack.enter_context(_process(worker_command, cwd=root, env=environment, signal_group=True))
         # Check again after building, in case another service was configured meanwhile.
-        already_served = _panel_is_served(_tailscale_json("serve", "status"), hostname, port)
+        already_served = _panel_is_served(_tailscale_json("serve", "status"), hostname, port, preview_port)
         serve = None
         if not already_served:
             serve = stack.enter_context(_process(["tailscale", "serve", f"--https={port}", BACKEND_TARGET]))
             _wait_for(
                 lambda: _panel_is_served(_tailscale_json("serve", "status"), hostname, port),
                 serve, "Tailscale Serve", timeout=60,
+            )
+        if preview_port and not _preview_is_served(_tailscale_json("serve", "status"), hostname, preview_port):
+            preview = stack.enter_context(_process(
+                ["tailscale", "serve", f"--https={preview_port}", PREVIEW_TARGET],
+            ))
+            _wait_for(
+                lambda: _preview_is_served(_tailscale_json("serve", "status"), hostname, preview_port),
+                preview, "Tailscale preview Serve", timeout=60,
             )
         print(f"Agent Control is available at {origin}/\nPress Ctrl+C to stop.", flush=True)
         while api.poll() is None and worker.poll() is None and (serve is None or serve.poll() is None):

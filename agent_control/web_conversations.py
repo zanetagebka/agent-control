@@ -1,6 +1,7 @@
 """Expose project conversations to the authenticated owner."""
 
 import re
+import subprocess
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
@@ -23,7 +24,9 @@ class SeenTurn(BaseModel):
     run_id: str = Field(min_length=1, max_length=128)
 
 
-def conversation_routes(runs, registry, folders, host_id, require_origin, failure) -> APIRouter:
+def conversation_routes(
+    runs, registry, folders, host_id, require_origin, failure, *, preview_origin: str | None = None,
+) -> APIRouter:
     from psycopg.errors import UniqueViolation
 
     from .postgres_conversations import PostgresConversationStore
@@ -62,7 +65,22 @@ def conversation_routes(runs, registry, folders, host_id, require_origin, failur
             return None
         return task if task.get("id") == task_id and task["status"] != "deleted" else None
 
-    def view(row, name: str, task) -> dict:
+    def preview_directory(project, task) -> Path | None:
+        if project is None or task is None or not task.get("worktree"):
+            return None
+        configured = project.load().get("projectConfig") or {}
+        relative = str(configured.get("previewDirectory") or "dist").strip("/")
+        if not relative or Path(relative).is_absolute() or ".." in Path(relative).parts:
+            return None
+        worktree = Path(task["worktree"]).resolve()
+        directory = (worktree / relative).resolve()
+        if not directory.is_relative_to(worktree):
+            return None
+        if not (directory / "index.html").is_file():
+            return None
+        return directory
+
+    def view(row, name: str, task, project=None) -> dict:
         project_id = row["project_id"]
         return {
             "session_id": row["session_id"],
@@ -71,6 +89,14 @@ def conversation_routes(runs, registry, folders, host_id, require_origin, failur
             "task_attached": row["task_id"] is not None,
             "task_id": f"{project_id}:{task['id']}" if task else None,
             "task_description": task["description"] if task else None,
+            "worktree_ready": bool(task and task.get("worktree")),
+            "branch": task.get("branch") if task else None,
+            "can_preview": bool(preview_origin and preview_directory(project, task)),
+            "has_static_build": bool(preview_directory(project, task)),
+            "preview_configured": preview_origin is not None,
+            "preview_url": (
+                f"{preview_origin}/" if preview_origin and row.get("preview_enabled") and task else None
+            ),
             "state": row.get("state"),
             "updated_at": row.get("updated_at", row.get("created_at")),
         }
@@ -95,7 +121,7 @@ def conversation_routes(runs, registry, folders, host_id, require_origin, failur
             project = projects[identifier]
             task = task_context(project, row["task_id"])
             if not attention_only or task is not None:
-                sessions.append(view(row, Path(project.load()["repository"]).name, task))
+                sessions.append(view(row, Path(project.load()["repository"]).name, task, project))
         return {"sessions": sessions, "next_offset": offset + 50 if len(rows) > 50 else None}
 
     def eligible_project_ids():
@@ -141,7 +167,7 @@ def conversation_routes(runs, registry, folders, host_id, require_origin, failur
         turns = store.turns(row["project_id"], task["id"], offset=offset) if task else []
         name = Path(project.load()["repository"]).name
         return {
-            **view(row, name, task),
+            **view(row, name, task, project),
             "state": turns[0]["state"] if turns and offset == 0 else None,
             "turns": list(reversed(turns[:20])),
             "next_offset": offset + 20 if len(turns) > 20 else None,
@@ -166,6 +192,25 @@ def conversation_routes(runs, registry, folders, host_id, require_origin, failur
         if attached is None:
             raise failure(409, "session_already_attached", "This session already has a task.")
         return {"session_id": session_id}
+
+    @router.post("/sessions/{session_id}/preview", dependencies=[Depends(require_origin)])
+    def start_preview(session_id: str):
+        if preview_origin is None:
+            raise failure(503, "preview_unavailable", "Configure a separate private AGC_PREVIEW_ORIGIN to open previews.")
+        row, project = get_session(session_id)
+        task = task_context(project, row["task_id"])
+        if task is None or not task.get("worktree"):
+            raise failure(409, "preview_not_ready", "The task worktree is not ready yet.")
+        if runs.has_pending_task_run(row["project_id"], task["id"]):
+            raise failure(409, "preview_busy", "Wait for the current agent turn to finish before opening the preview.")
+        if preview_directory(project, task) is None:
+            raise failure(409, "preview_not_available", "This task does not have a configured static preview build.")
+        try:
+            result = project.preview(task["id"])
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            raise failure(502, "preview_failed", f"Could not start the preview: {error}") from None
+        store.enable_preview(session_id)
+        return {"url": f"{preview_origin}/", "port": result["port"]}
 
     @router.post("/sessions/{session_id}/messages", status_code=202, dependencies=[Depends(require_origin)])
     def send_message(session_id: str, body: SessionMessage, request: Request):

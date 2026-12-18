@@ -178,7 +178,7 @@ def process_next_run(
             ))
             uploads = None
             instruction = conversation_instruction(run, task, store.dsn) if conversation else run["instruction"]
-            prompt = project.agent_prompt(instruction)
+            prompt = instruction if conversation else project.agent_prompt(instruction)
             if scope.startswith(("owner:submit:", "owner:retry:", "owner:start:", "owner:message:")):
                 files = store.run_attachments(run_id)
                 if files:

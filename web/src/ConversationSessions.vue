@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { readApi, statusLabel } from './read-api'
+import MessageText from './MessageText.vue'
 import { request, useSession } from './session'
 
 type Project = { project_id: string; name: string }
@@ -13,6 +14,12 @@ type Conversation = {
   task_attached: boolean
   task_id: string | null
   task_description: string | null
+  worktree_ready: boolean
+  branch: string | null
+  can_preview: boolean
+  has_static_build: boolean
+  preview_configured: boolean
+  preview_url: string | null
   state: string | null
 }
 type Turn = {
@@ -30,6 +37,7 @@ const sessions = ref<Conversation[]>([])
 const tasks = ref<Task[]>([])
 const details = ref<Details>()
 const turns = ref<Turn[]>([])
+const turnList = ref<HTMLOListElement | null>(null)
 const projectId = ref('')
 const taskId = ref('')
 const text = ref('')
@@ -40,12 +48,38 @@ const page = ref<number | null>(null)
 const older = ref<number | null>(null)
 const pendingStates = ['queued', 'starting', 'active', 'waiting_for_decision', 'stop_requested']
 const turnPending = computed(() => pendingStates.includes(turns.value.at(-1)?.state ?? ''))
+const currentActivity = computed(() => {
+  const state = details.value?.state
+  if (state === 'queued') return 'Message queued on your Mac.'
+  if (state === 'starting' && !details.value?.worktree_ready) return 'Creating an isolated task worktree.'
+  if (state === 'starting') return 'Preparing the agent sandbox.'
+  if (state === 'active') return 'Codex is working in the task sandbox.'
+  if (state === 'waiting_for_decision') return 'Codex is waiting for your decision.'
+  if (state === 'stop_requested') return 'Stopping the current turn.'
+  if (state === 'finished') return 'This turn is complete.'
+  if (state === 'failed') return 'This turn failed. Open Inbox for the result.'
+  if (state === 'outcome_unknown') return 'The run stopped before its outcome was confirmed. Check Inbox.'
+  return ''
+})
 let timer: number | undefined
 let alive = true
 let loadingDetails = false
 let createKey: string | undefined
 let messageKey: string | undefined
 let seenRun: string | undefined
+
+watch(
+  () => {
+    const latest = turns.value.at(-1)
+    return latest ? [latest.run_id, latest.instruction, latest.reply, latest.state] : null
+  },
+  async (latest) => {
+    if (!latest) return
+    await nextTick()
+    turnList.value?.lastElementChild?.scrollIntoView({ block: 'end' })
+  },
+  { flush: 'post' },
+)
 
 function sessionHref(id: string) {
   return `#sessions/${encodeURIComponent(id)}`
@@ -180,6 +214,14 @@ function loadOlder() {
   })
 }
 
+function startPreview() {
+  return action(async () => {
+    const result = await post(`${detailsPath()}/preview`)
+    if (!alive) return
+    details.value = { ...details.value!, preview_url: result.url }
+  })
+}
+
 async function initialize() {
   loading.value = true
   await action(async () => {
@@ -247,6 +289,24 @@ onUnmounted(() => {
     <template v-else-if="details">
       <p>{{ details.project_name }}</p>
       <h2>{{ details.task_description ?? 'New session' }}</h2>
+      <section v-if="details.task_attached" class="session-progress" :data-state="details.state ?? 'idle'"
+        role="status" aria-live="polite">
+        <strong>{{ currentActivity || 'Ready. Sending a message will start the agent.' }}</strong>
+        <p v-if="!details.worktree_ready">The first message creates a separate Git worktree for this task.</p>
+        <p v-else-if="details.branch">Task branch {{ details.branch }}</p>
+        <p v-if="turnPending">Your next message is available after this turn finishes.</p>
+      </section>
+      <div v-if="details.preview_url || details.can_preview" class="session-preview">
+        <a v-if="details.preview_url" class="primary-button" :href="details.preview_url"
+          target="_blank" rel="noopener noreferrer">Open preview</a>
+        <button v-else class="secondary-button" type="button" :disabled="busy || turnPending" @click="startPreview">
+          {{ busy ? 'Starting preview…' : 'Start preview' }}
+        </button>
+        <small v-if="details.preview_url">Preview is served from this task's read-only build.</small>
+      </div>
+      <p v-else-if="details.has_static_build && !details.preview_configured" class="session-preview-note">
+        To open previews on your phone, configure a separate private HTTPS origin with AGC_PREVIEW_ORIGIN.
+      </p>
       <form v-if="!details.task_attached" class="new-task-form" @submit.prevent="attach">
         <label for="session-task">Task</label>
         <select id="session-task" v-model="taskId" required :disabled="busy">
@@ -259,13 +319,13 @@ onUnmounted(() => {
         <button v-if="older !== null" class="secondary-button" type="button" :disabled="busy" @click="loadOlder">
           Older messages
         </button>
-        <ol v-if="turns.length" class="conversation-turns">
+        <ol v-if="turns.length" ref="turnList" class="conversation-turns">
           <li v-for="turn in turns" :key="turn.run_id">
             <strong>You</strong>
             <p>{{ turn.instruction }}</p>
             <strong>Codex</strong>
-            <p v-if="turn.reply">{{ turn.reply }}</p>
-            <p v-else class="task-status">{{ statusLabel(turn.state) }}</p>
+            <MessageText v-if="turn.reply" :text="turn.reply" />
+            <p v-else class="task-status">{{ turn.state === 'queued' ? 'Queued on your Mac' : turn.state === 'starting' ? 'Preparing worktree and sandbox' : turn.state === 'active' ? 'Working in the isolated task sandbox' : statusLabel(turn.state) }}</p>
           </li>
         </ol>
         <form v-if="details.can_send" class="new-task-form" @submit.prevent="send">

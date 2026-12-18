@@ -345,9 +345,11 @@ class Controller:
         if not worktree:
             raise RuntimeError(f"Run {task['id']} first to create its isolated worktree.")
         preview_dir = str((state.get("projectConfig") or {}).get("previewDirectory") or "dist")
-        if not (Path(worktree) / preview_dir / "index.html").is_file():
+        worktree_root = Path(worktree).resolve(strict=True)
+        preview_root = (worktree_root / preview_dir).resolve(strict=True)
+        if not preview_root.is_relative_to(worktree_root) or not (preview_root / "index.html").is_file():
             raise RuntimeError(
-                f"No static preview found in {preview_dir}/. Run agc setup to configure a preview directory, "
+                f"No safe static preview found in {preview_dir}/. Run agc setup to configure a preview directory, "
                 "or use a project-specific preview outside agc."
             )
         result = self.execute_preview(worktree, port, preview_dir)

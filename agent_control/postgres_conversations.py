@@ -101,6 +101,13 @@ class PostgresConversationStore:
                 (run_id, session_id, run_id, run_id),
             )
 
+    def enable_preview(self, session_id: str) -> None:
+        with psycopg.connect(self.dsn) as connection:
+            connection.execute(
+                "UPDATE project_sessions SET preview_enabled = true WHERE session_id = %s",
+                (session_id,),
+            )
+
     def attach(self, session_id: str, project_id: str, task_id: str):
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             return connection.execute(

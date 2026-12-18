@@ -145,3 +145,34 @@ select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+.unavailable-preview-link {
+  color: var(--muted);
+}
+
+.session-progress {
+  display: grid;
+  gap: .3rem;
+  margin: 1rem 0;
+  padding: .8rem 1rem;
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: .55rem;
+  background: var(--surface);
+}
+
+.session-progress[data-state="failed"],
+.session-progress[data-state="outcome_unknown"] {
+  border-left-color: #ffbd69;
+}
+
+.session-preview {
+  display: grid;
+  justify-items: start;
+  gap: .35rem;
+  margin: 1rem 0;
+}
+
+.session-preview a {
+  text-decoration: none;
+}
