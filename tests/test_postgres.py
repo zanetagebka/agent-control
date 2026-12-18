@@ -60,6 +60,33 @@ class PostgresStoreTests(unittest.TestCase):
         self.assertEqual(later_run["permissions_version"], 3)
         self.assertEqual(later_run["permissions_snapshot"], {"worktree_write": False})
 
+    def test_permission_requests_replay_across_connections(self) -> None:
+        from agent_control.postgres import IdempotencyConflict, PermissionsVersionMismatch, PostgresStore
+        from agent_control.postgres_events import PostgresEventStore
+
+        self.store.migrate()
+        self.assertEqual(self.store.get_agent("codex")["permissions"], {})
+        start = Barrier(2, timeout=5)
+
+        def update():
+            store = PostgresStore(self.isolated_dsn)
+            start.wait()
+            return store.update_permissions("agent-a", 1, {"worktree_write": True}, idempotency_key="save")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            requests = [pool.submit(update) for _ in range(2)]
+            self.assertEqual([request.result() for request in requests], [2, 2])
+
+        with self.assertRaises(IdempotencyConflict):
+            self.store.update_permissions("agent-a", 1, {"worktree_write": False}, idempotency_key="save")
+        with self.assertRaises(PermissionsVersionMismatch):
+            self.store.update_permissions("agent-a", 1, {"worktree_write": True}, idempotency_key="stale")
+        self.assertEqual(self.store.update_permissions("agent-b", 1, {"worktree_write": False}, idempotency_key="save"), 2)
+        self.assertEqual(self.store.update_permissions("agent-a", 2, {"worktree_write": False}, idempotency_key="later"), 3)
+        self.assertEqual(self.store.update_permissions("agent-a", 1, {"worktree_write": True}, idempotency_key="save"), 2)
+        events = PostgresEventStore(self.isolated_dsn).read_after(0, agent_id="agent-a")
+        self.assertEqual([event["data"]["permissions_version"] for event in events], [2, 3])
+
     def test_enqueue_and_claim_are_safe_across_connections(self) -> None:
         from agent_control.postgres import IdempotencyConflict, PostgresStore
         from agent_control.postgres_events import PostgresEventStore

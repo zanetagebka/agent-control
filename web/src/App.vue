@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 import AddProjectView from './AddProjectView.vue'
+import AgentsView from './AgentsView.vue'
 import ProjectsView from './ProjectsView.vue'
 import { useSession } from './session'
 
@@ -159,13 +160,7 @@ onUnmounted(() => {
         </section>
         <AddProjectView v-else-if="addingProject" />
         <ProjectsView v-else-if="screen === 'projects'" :key="projectId" :project-id="projectId" :task-id="taskId" />
-        <section v-else-if="screen === 'agents'" class="panel">
-          <h2>Codex</h2>
-          <dl class="facts">
-            <div><dt>Environment</dt><dd>Dedicated sandbox for each run</dd></div>
-            <div><dt>Files</dt><dd>Read or write access to the assigned worktree, based on the run permissions</dd></div>
-          </dl>
-        </section>
+        <AgentsView v-else-if="screen === 'agents'" />
         <section v-else class="panel">
           <p v-if="screen === 'sessions'">Session history will appear here.</p>
           <p v-else>Questions that need your answer will appear here.</p>

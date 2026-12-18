@@ -2,30 +2,33 @@
 
 All notable changes to Agent Control are documented here. This project follows [Semantic Versioning](https://semver.org/).
 
+Unreleased entries show when the change was recorded. Released versions use the release date in the version heading. Dates use `YYYY-MM-DD`.
+
 ## [Unreleased]
 
 ### Added
 
-- Added phone-oriented task discovery, switching, cleanup, and agent selection.
-- Added guarded rebasing and automatic worktree and Docker cleanup after merge or discard.
-- Added PostgreSQL persistence for the run queue, permission snapshots, events, and decisions.
-- Added a read-only API and an English PWA with password sign-in, connection status, and mobile navigation.
-- Added registered projects, task status filtering, and task details to the PWA.
-- Added run status summaries and a collapsible, paginated task event history.
-- Added a project picker confined to the host directory configured through `ENV_WORKING_FOLDER`.
-- Added a repository guide for agents and a `VERSION` file used by Python package builds.
-- Added `bin/agc-web` to build the phone app and run the API, PostgreSQL, and private Tailscale Serve from one terminal.
+- **2026-12-18** Added a per-agent worktree write switch for new managed Codex runs, with version checks and safe retries.
+- **2026-12-18** Added `bin/agc-web` to build the phone app and run the API, PostgreSQL, and private Tailscale Serve from one terminal.
+- **2026-12-18** Added registered projects, task status filtering, and task details to the PWA.
+- **2026-12-18** Added run status summaries and a collapsible, paginated task event history.
+- **2026-12-18** Added a project picker confined to the host directory configured through `ENV_WORKING_FOLDER`.
+- **2026-12-17** Added PostgreSQL persistence for the run queue, permission snapshots, events, and decisions.
+- **2026-12-17** Added a read-only API and an English PWA with password sign-in, connection status, and mobile navigation.
+- **2026-12-17** Added a repository guide for agents and a `VERSION` file used by Python package builds.
+- **2026-11-30** Added phone-oriented task discovery, switching, cleanup, and agent selection.
+- **2026-11-30** Added guarded rebasing and automatic worktree and Docker cleanup after merge or discard.
 
 ### Changed
 
-- Standardized application text and agent instructions in English.
-- The web process requires `ENV_WORKING_FOLDER` to define the directory available to the project picker.
+- **2026-12-18** The web process requires `ENV_WORKING_FOLDER` to define the directory available to the project picker.
+- **2026-12-17** Standardized application text and agent instructions in English.
 
 ### Fixed
 
-- Removed the focus outline from page headings while retaining keyboard focus indicators on interactive controls.
+- **2026-12-17** Removed the focus outline from page headings while retaining keyboard focus indicators on interactive controls.
 
 ### Security
 
-- Scoped Codex run storage and network resources and enforced read-only worktree access through Docker mounts.
-- Documented model locality and outbound network controls for sensitive repositories.
+- **2026-12-17** Scoped Codex run storage and network resources and enforced read-only worktree access through Docker mounts.
+- **2026-12-17** Documented model locality and outbound network controls for sensitive repositories.

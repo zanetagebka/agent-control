@@ -1,4 +1,4 @@
-"""The optional, read-only Agent Control HTTP API."""
+"""The optional Agent Control HTTP API."""
 
 import os
 from pathlib import Path
@@ -15,6 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .paths import controller_home, project_root
 from .project_folders import ProjectFolders
 from .projects import ProjectRegistry
+from .web_agents import agent_routes
 from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
 from .web_pwa import mount_pwa
 from .web_sessions import LoginThrottled, OwnerSessions, SESSION_COOKIE, SESSION_SECONDS
@@ -269,6 +270,7 @@ def create_app(
         project_id, task = get_task(task_id)
         return event_page(project_id, after, limit, local_task_id=task["id"])
 
+    protected.include_router(agent_routes(postgres_dsn, require_origin, _failure))
     api.include_router(protected)
     app.include_router(api)
     if pwa_directory is not None:

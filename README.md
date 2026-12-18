@@ -62,7 +62,7 @@ Requesting changes (`agc fix ...` or `changes` + `resume`) keeps the exact same 
 
 ## Phone app
 
-The current web app supports owner sign-in, project registration, and read-only task and run inspection. Start coding sessions, run checks, and approve merges through the CLI while the phone workflow is being built.
+The current web app supports owner sign-in, project registration, task and run inspection, and per-agent permissions. Start coding sessions, run checks, and approve merges through the CLI while the phone workflow is being built.
 
 ### Home
 
@@ -84,7 +84,7 @@ Select a project to see its tasks and filter them by status. Open a task to see 
 
 ### Agents
 
-**Agents** currently describes the managed Codex runner's sandbox and worktree access. The planned settings will show each registered agent's supported capabilities and permission switches. A saved change will apply to the next run. Each active run keeps the permissions captured when it was created.
+**Agents** shows the settings for each registered agent. **Write to the task worktree** defaults to off. Switch it on and select **Save permissions** to let that agent edit files in its assigned worktree on future managed runs. Unrestricted network access is unavailable. Each existing run keeps the permissions captured when it was created.
 
 ### Set up the phone app
 
@@ -141,6 +141,7 @@ Open `AGC_WEB_ORIGIN` in Safari on the iPhone. Sign in with the password you set
 | Owner session | The panel requires a password over HTTPS. The Mac stores a salted scrypt hash. The browser holds a secure session cookie, and the session expires after 12 hours or at API restart. Repeated failed sign-ins are throttled. |
 | Project picker | The Mac owner defines `ENV_WORKING_FOLDER`. Browsing and registration accept relative selections and open directories without following symlinks. Registration requires an authenticated session and a matching request origin. Task reads resolve a project ID through the host registry. |
 | Agent access | A managed run uses the assigned worktree and saved permissions. The project's worktree is the sandbox boundary. The owner uses the broader browsing directory to select repositories. |
+| Permission changes | Saving requires an authenticated session and the panel's exact origin. A version check prevents a stale page from overwriting newer settings. A retried save reuses the same request key. |
 | Review and merge | An owner must explicitly approve changes. The controller checks the branch and worktree and runs verification offline before merging. General terminal access, deployment, and Git push are outside the web interface. |
 | Data handling | The PWA caches static app files. API responses use `Cache-Control: no-store`. Hosted Codex can send prompts and selected project context to its provider. |
 

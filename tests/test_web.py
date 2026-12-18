@@ -257,6 +257,59 @@ class WebReadApiTests(unittest.TestCase):
             self.assertEqual(client.get("/api/v1/projects").status_code, 401)
             self.assertEqual(client.get("/api/v1/tasks/unknown:task-0001/events").status_code, 401)
 
+    @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL dependencies")
+    def test_agent_permissions_require_owner_origin_and_supported_boolean_toggles(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from agent_control.postgres import IdempotencyConflict, PermissionsVersionMismatch
+        from agent_control.web import create_app
+
+        agent = {"agent_id": "agent-a", "adapter": "codex", "permissions_version": 1, "permissions": {}}
+        with patch("agent_control.postgres_agents.PostgresAgentStore") as store_type:
+            client = TestClient(create_app(
+                self.state, origin=ORIGIN, password_hash=PASSWORD_HASH, postgres_dsn="test",
+            ), base_url=ORIGIN)
+        self.addCleanup(client.close)
+        store = store_type.return_value
+        store.list_agents.return_value = [agent]
+        store.get_agent.return_value = agent
+        store.update_permissions.return_value = 2
+        path = "/api/v1/agents/agent-a/permissions"
+        body = {"expected_version": 1, "changes": {"worktree_write": True}}
+        headers = {"Origin": ORIGIN, "Idempotency-Key": "save"}
+        self.assertEqual(client.get("/api/v1/agents").status_code, 401)
+        self.assertEqual(client.patch(path, json=body, headers=headers).status_code, 401)
+        self.assertEqual(client.post("/api/v1/session", json={"password": PASSWORD}, headers=headers).status_code, 200)
+
+        listed = client.get("/api/v1/agents").json()["agents"]
+        self.assertEqual(client.get(path).json(), listed[0])
+        self.assertEqual(listed[0]["permissions"]["worktree_write"], {
+            "enabled": False, "available": True, "default": False,
+        })
+        self.assertFalse(listed[0]["permissions"]["unrestricted_network"]["available"])
+        self.assertEqual(client.patch(path, json=body, headers={"Idempotency-Key": "save"}).status_code, 403)
+        self.assertEqual(client.patch(path, json=body, headers={"Origin": ORIGIN}).status_code, 400)
+        bad_toggle = {**body, "changes": {"worktree_write": "true"}}
+        self.assertEqual(client.patch(path, json=bad_toggle, headers=headers).status_code, 422)
+        for key in ("unrestricted_network", "unknown"):
+            result = client.patch(path, json={**body, "changes": {key: True}}, headers=headers)
+            self.assertEqual(result.status_code, 422)
+            self.assertEqual(result.json()["error"]["code"], "permission_unsupported")
+        store.update_permissions.assert_not_called()
+
+        self.assertEqual(client.patch(path, json=body, headers=headers).json(), {
+            "permissions_version": 2, "applies_to": "new_runs",
+        })
+        store.update_permissions.assert_called_once_with("agent-a", 1, {"worktree_write": True}, idempotency_key="save")
+        for exception, code in (
+            (PermissionsVersionMismatch, "permissions_version_mismatch"),
+            (IdempotencyConflict, "idempotency_conflict"),
+        ):
+            store.update_permissions.side_effect = exception
+            result = client.patch(path, json=body, headers=headers)
+            self.assertEqual(result.status_code, 409)
+            self.assertEqual(result.json()["error"]["code"], code)
+
     @unittest.skipUnless(os.environ.get("AGC_TEST_POSTGRES_DSN"), "Requires a PostgreSQL test database")
     def test_reads_runs_and_resumes_events_within_a_project(self) -> None:
         import psycopg

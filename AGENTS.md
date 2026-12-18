@@ -26,7 +26,7 @@ Agent Control lets the owner supervise coding agents on a Mac from a phone. Refe
 - Increment **MINOR** for backward-compatible features. Reset PATCH to zero.
 - Increment **PATCH** for backward-compatible fixes.
 - Use `0.y.z` during initial development. Use `1.0.0` for the first stable public contract.
-- [VERSION](VERSION) is the source of the application version and supplies the Python package metadata. Add notable changes in English under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md). When preparing a release, update `VERSION` and move the shipped entries into a dated section for that version.
+- [VERSION](VERSION) is the source of the application version and supplies the Python package metadata. Add notable changes in English under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md), with the date each change is recorded in `YYYY-MM-DD` format. When preparing a release, update `VERSION` and move the shipped entries into a version section headed `## [X.Y.Z] - YYYY-MM-DD` with the release date.
 
 ## Verification and commits
 

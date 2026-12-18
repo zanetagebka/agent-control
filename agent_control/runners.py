@@ -15,6 +15,8 @@ from .progress import run_streaming_agy
 
 MAX_OUTPUT_CHARS = 64_000
 SUPPORTED_AGENTS = ("agy", "codex")
+MANAGED_AGENT_ADAPTER = "codex"
+WORKTREE_WRITE_DEFAULT = False
 
 
 SandboxExecutor = Callable[[str, list[str]], dict[str, Any]]
@@ -45,7 +47,7 @@ def build_agent_invocation(
         runner_args = raw_args if raw_args[:1] == ["codex"] else ["codex", *raw_args]
     isolation_args = []
     if run is not None:
-        if selected != "codex":
+        if selected != MANAGED_AGENT_ADAPTER:
             raise ValueError("Isolated runs currently require Codex")
         identity = [run.get(key) for key in ("project_id", "agent_id", "task_id", "run_id")]
         if any(not isinstance(value, str) or not value for value in identity):
@@ -53,7 +55,7 @@ def build_agent_invocation(
         permissions = run.get("permissions_snapshot")
         if not isinstance(permissions, dict):
             raise ValueError("An isolated run requires a saved permissions snapshot")
-        write_access = permissions.get("worktree_write", False)
+        write_access = permissions.get("worktree_write", WORKTREE_WRITE_DEFAULT)
         if type(write_access) is not bool:
             raise ValueError("worktree_write must be a boolean")
         scope = hashlib.sha256(json.dumps(identity).encode()).hexdigest()

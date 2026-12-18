@@ -21,3 +21,9 @@ Load project skills from the selected project's worktree, for example from its `
 Let the owner define a workflow when starting a task from an agent's screen. For example, the owner can ask the selected agent to implement a task and choose a second agent to review the result. Show the stages and the assigned agents before the run starts.
 
 When implementation succeeds, Agent Control starts the review automatically and gives the reviewer the task description, the exact revision and diff, and any available test results. The reviewer gets a separate sandbox and its own saved permissions. The task view shows the status of each stage and the review findings. If implementation fails or is stopped, the workflow pauses before review. Retrying the handoff should create at most one review run for the same implementation result. The owner still approves any merge.
+
+## Browser checks after implementation
+
+Give each agent a **Browser access to the task preview** permission, off by default. When enabled for a run, the implementing agent can invoke a script that opens the task's isolated preview in `agent-browser` and runs browser checks before handing the result to the reviewer. Start with the existing static preview. Attach the check result and any screenshots to the revision that was checked.
+
+Agent Control supplies the preview address for that run. Use a fresh browser session with network access limited to the assigned preview, including its page assets. Keep the panel, other task previews, external sites, and the owner's browser profile outside that scope.
