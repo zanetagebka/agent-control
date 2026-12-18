@@ -53,17 +53,21 @@ def _error_response(status: int, code: str, message: str, *, headers=None) -> JS
 
 
 def _task_view(project_id: str, task: dict, run_id: str | None, *, can_enqueue: bool) -> dict:
+    status = task["status"]
+    if status == "queued" and run_id is None and task.get("savedWithoutRun"):
+        status = "saved"
     return {
         "task_id": f"{project_id}:{task['id']}",
         "project_id": project_id,
         "description": task["description"],
-        "status": task["status"],
+        "status": status,
         "run_id": run_id,
         "updated_at": task["updatedAt"],
         "can_manage": can_enqueue,
         "can_start": (
             can_enqueue and run_id is None and task.get("agent") == MANAGED_AGENT_ADAPTER
-            and task["status"] in {"queued", "planned"} and "submissionFingerprint" not in task
+            and task["status"] in {"queued", "planned"}
+            and ("submissionFingerprint" not in task or task.get("savedWithoutRun"))
         ),
     }
 
@@ -219,12 +223,15 @@ def create_app(
     @protected.get("/projects/{project_id}/tasks")
     def tasks(project_id: str, status: str | None = None):
         project = get_project(project_id)
-        selected = [task for task in project.list() if status is None or task["status"] == status]
+        stored_status = "queued" if status == "saved" else status
+        selected = [task for task in project.list() if stored_status is None or task["status"] == stored_status]
         current_runs = runs.latest_task_runs(project_id, [task["id"] for task in selected]) if runs else {}
-        return {"tasks": [
+        views = [
             _task_view(project_id, task, current_runs.get(task["id"]), can_enqueue=can_enqueue)
-            for task in selected if "submissionFingerprint" not in task or task["id"] in current_runs
-        ]}
+            for task in selected
+            if "submissionFingerprint" not in task or task.get("savedWithoutRun") or task["id"] in current_runs
+        ]
+        return {"tasks": [view for view in views if status is None or view["status"] == status]}
 
     def get_task(task_id: str):
         project_id, _, local_id = task_id.partition(":")
@@ -242,6 +249,8 @@ def create_app(
     def task_details(task_id: str):
         project_id, task = get_task(task_id)
         current_runs = runs.latest_task_runs(project_id, [task["id"]]) if runs else {}
+        if "submissionFingerprint" in task and not task.get("savedWithoutRun") and task["id"] not in current_runs:
+            raise _failure(404, "task_not_found", "Task not found")
         return _task_view(project_id, task, current_runs.get(task["id"]), can_enqueue=can_enqueue)
 
     @protected.get("/runs/{run_id}")

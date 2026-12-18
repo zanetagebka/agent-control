@@ -70,11 +70,11 @@ The web app supports owner sign-in, project registration, task submission, task 
 
 ### Sessions
 
-**Sessions** currently shows a placeholder. The planned view will list runs and let you open a session to follow progress, read the conversation, and send an instruction to that specific run. Task details under **Projects** already show the latest run state and **Technical events**, with live updates at the end of the history.
+**Sessions** currently shows a placeholder. The planned view will list conversations with their project names. Start a session inside a project, attach a task from that project, and send a message when you want the agent to start. Replies and follow-ups will live in the session, along with a preview when the project supports one. Task details under **Projects** already show the latest run state and **Technical events**, with live updates at the end of the history.
 
 ### Inbox
 
-**Inbox** currently shows a placeholder. It will collect questions that block an agent, requests to change permissions, and tasks ready for review. Each item will open the relevant task or run. Answering a question records a decision for that run. Granting a permission or approving changes requires a separate owner action.
+**Inbox** currently shows a placeholder. It will link to sessions that have an unread reply, a blocking question, a request to change permissions, an error, or changes ready for review. The conversation remains in the session. Answering a question records a decision for the run that asked it. Granting a permission or approving changes requires a separate owner action.
 
 ### Projects
 
@@ -82,7 +82,7 @@ The web app supports owner sign-in, project registration, task submission, task 
 
 Select a project to see its tasks and filter them by status. Open a task to see its status, last update, and latest managed run. Expand **Technical events** for the task's event history. Once you reach the end of the history, the open panel receives new events and updates the run status. If the connection drops, it resumes after the last received event. Projects registered with the local CLI share the same list. To make both interfaces see the same registry, run them with the same `AGENT_CONTROL_HOME`.
 
-Choose **New task** inside a project, enter a description, and optionally attach up to five files totaling 10 MiB. **Create task** queues a Codex run and opens its details. The worker creates a fresh worktree from the registered checkout's current commit and starts the isolated sandbox. The agent can read attachments at `/task-attachments`. The attachments are stored with the run and stay outside Git. Agent roles and provider selection are planned.
+Choose **New task** inside a project, enter a description, and optionally attach up to five files totaling 10 MiB. **Save task** opens the saved task. Its description and attachments stay in the project until you explicitly select **Start task**. Starting queues Codex and the worker creates a fresh worktree from the registered checkout's current commit. Attachments stay outside Git and are available to the isolated agent read-only at `/task-attachments`. Agent roles and provider selection are planned.
 
 For a trusted private repository, open **Project Codex connection**, confirm that the repository is private, then select **Connect Codex**. Follow the link and enter the displayed code on OpenAI’s sign-in page from your phone. The account or workspace must allow device-code sign-in. Each project has its own saved sign-in and queued tasks wait until its connection is available. If Codex can no longer renew the saved session, use **Reconnect Codex** from the same project. Keep the launcher running and the Mac connected to Tailscale. [Codex App Server device flow](https://learn.chatgpt.com/docs/app-server#3b-log-in-with-chatgpt-device-code-flow) · [Codex authentication for trusted private runners](https://learn.chatgpt.com/docs/auth/ci-cd-auth)
 

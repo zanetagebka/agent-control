@@ -40,6 +40,18 @@ class PostgresStoreTests(unittest.TestCase):
         self.store.register_agent("agent-a", "codex")
         self.store.register_agent("agent-b", "codex")
 
+    def test_saved_task_attachments_are_scoped_by_project_and_task(self) -> None:
+        from agent_control.postgres_task_attachments import PostgresTaskAttachmentStore
+
+        uploads = PostgresTaskAttachmentStore(self.isolated_dsn)
+        uploads.save("project-a", "task-0001", {"note.txt": b"first"})
+        uploads.save("project-b", "task-0001", {"note.txt": b"second"})
+        uploads.save("project-a", "task-0001", {"note.txt": b"first"})
+        self.assertEqual(uploads.read("project-a", "task-0001"), {"note.txt": b"first"})
+        self.assertEqual(uploads.read("project-b", "task-0001"), {"note.txt": b"second"})
+        self.assertEqual(uploads.read("project-a", "task-0002"), {})
+        self.assertEqual(self.store.latest_task_runs("project-a", ["task-0001"]), {})
+
     def test_settings_and_run_snapshots_persist_independently(self) -> None:
         from agent_control.postgres import PermissionsVersionMismatch, PostgresStore
 

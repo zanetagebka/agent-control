@@ -35,8 +35,14 @@ def enqueue_task(
             return run
         if task["agent"] != MANAGED_AGENT_ADAPTER:
             raise RuntimeError("The task must be assigned to Codex.")
-        if "submissionFingerprint" in task or task["status"] not in {"queued", "planned"}:
+        saved = task.get("savedWithoutRun")
+        if ("submissionFingerprint" in task and not saved) or task["status"] not in {"queued", "planned"}:
             raise RuntimeError("This task cannot start a new sandbox.")
+        files = None
+        if saved:
+            from .postgres_task_attachments import PostgresTaskAttachmentStore
+
+            files = PostgresTaskAttachmentStore(store.dsn).read(project_id, task_id)
         return store.enqueue_run(
             f"run-{uuid4().hex}",
             agent_id=MANAGED_AGENT_ADAPTER,
@@ -46,6 +52,7 @@ def enqueue_task(
             instruction=task["description"],
             request_scope=f"owner:start:{project_id}",
             idempotency_key=task_id,
+            attachments=files,
         )
 
 def can_retry_setup(task: dict, run: dict) -> bool:
@@ -152,7 +159,7 @@ def process_next_run(
             stack.enter_context(project.managed_worktree(task_id, MANAGED_AGENT_ADAPTER))
             uploads = None
             prompt = project.agent_prompt(run["instruction"])
-            if (run.get("request_scope") or "").startswith(("owner:submit:", "owner:retry:")):
+            if (run.get("request_scope") or "").startswith(("owner:submit:", "owner:retry:", "owner:start:")):
                 files = store.run_attachments(run_id)
                 if files:
                     uploads = Path(stack.enter_context(TemporaryDirectory(prefix="agc-attachments-"))).resolve()

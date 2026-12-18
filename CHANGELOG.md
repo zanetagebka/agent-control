@@ -32,6 +32,7 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Changed
 
+- **2026-12-18** Saving a task in Projects now keeps it in the backlog until an explicit start.
 - **2026-12-18** The web process requires `ENV_WORKING_FOLDER` to define the directory available to the project picker.
 - **2026-12-17** Standardized application text and agent instructions in English.
 

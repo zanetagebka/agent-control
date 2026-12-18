@@ -517,6 +517,60 @@ class WebReadApiTests(unittest.TestCase):
             self.assertEqual(enqueue.call_args.kwargs["host_id"], "mac-a")
 
     @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
+    def test_saves_a_task_and_attachments_before_queuing_it_on_explicit_start(self) -> None:
+        from fastapi.testclient import TestClient
+        from psycopg import OperationalError
+
+        from agent_control.web import create_app
+
+        project_id = self.project_ids["project-a"]
+        path = f"/api/v1/projects/{project_id}/tasks"
+        origin = {"Origin": ORIGIN}
+        headers = {**origin, "Idempotency-Key": "save-for-later"}
+        form = {
+            "description": "Review the attached note",
+            "start": False,
+            "attachments": [{"name": "note.txt", "content": "aGVsbG8="}],
+        }
+        app = create_app(
+            self.state, origin=ORIGIN, password_hash=PASSWORD_HASH, postgres_dsn="unused",
+            working_folder=self.state.parent, host_id="mac-a",
+        )
+        with (
+            TestClient(app, base_url=ORIGIN) as client,
+            patch("agent_control.postgres_runs.PostgresRunStore.latest_task_runs", return_value={}),
+            patch("agent_control.postgres_runs.PostgresRunStore.enqueue_run",
+                  return_value={"run_id": "run-one", "state": "queued"}) as enqueue,
+            patch("agent_control.postgres_task_attachments.PostgresTaskAttachmentStore.save",
+                  side_effect=[OperationalError("temporary failure"), None]) as save,
+            patch("agent_control.postgres_task_attachments.PostgresTaskAttachmentStore.read",
+                  return_value={"note.txt": b"hello"}) as read,
+        ):
+            self.assertEqual(client.post("/api/v1/session", headers=origin, json={"password": PASSWORD}).status_code, 200)
+            self.assertEqual(client.post(path, headers=headers, json=form).status_code, 503)
+            self.assertFalse(any(task["description"] == form["description"] for task in client.get(path).json()["tasks"]))
+            created = client.post(path, headers=headers, json=form)
+            self.assertEqual(created.status_code, 202, created.text)
+            saved = created.json()
+            self.assertIsNone(saved["run_id"])
+            self.assertEqual(saved["state"], "saved")
+            self.assertEqual(client.post(path, headers=headers, json=form).json(), saved)
+            self.assertEqual(client.post(path, headers=headers, json={**form, "start": True}).status_code, 409)
+            enqueue.assert_not_called()
+            local_id = saved["task_id"].partition(":")[2]
+            save.assert_called_with(project_id, local_id, {"note.txt": b"hello"})
+            self.assertEqual(save.call_count, 2)
+            details = f"/api/v1/tasks/{saved['task_id']}"
+            task = client.get(details).json()
+            self.assertTrue(task["can_start"])
+            self.assertEqual(task["status"], "saved")
+            self.assertEqual(client.get(path, params={"status": "saved"}).json()["tasks"], [task])
+            self.assertEqual(client.post(f"{details}/start", headers=origin).status_code, 202)
+            read.assert_called_once_with(project_id, local_id)
+            enqueue.assert_called_once()
+            self.assertEqual(enqueue.call_args.kwargs["attachments"], {"note.txt": b"hello"})
+
+    @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
     def test_task_event_stream_resumes_after_last_event_id(self) -> None:
         from fastapi.testclient import TestClient
 

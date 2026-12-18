@@ -46,7 +46,7 @@ async function submit() {
     const response = await request(`projects/${encodeURIComponent(props.projectId)}/tasks`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestKey },
-      body: JSON.stringify({ description: instruction, attachments }),
+      body: JSON.stringify({ description: instruction, attachments, start: false }),
     }, 60_000)
     if (response.status === 401) void session.synchronize()
     if (!response.ok) {
@@ -78,11 +78,10 @@ async function submit() {
       :disabled="saving" @change="chooseFiles"
     >
     <small id="attachment-limit">Up to five files, 10 MiB total.</small>
-    <p>Agent: Codex</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div class="new-task-actions">
       <button class="primary-button" type="submit" :disabled="saving">
-        {{ saving ? 'Creating task…' : 'Create task' }}
+        {{ saving ? 'Saving task…' : 'Save task' }}
       </button>
       <button class="secondary-button" type="button" :disabled="saving" @click="emit('cancel')">Cancel</button>
     </div>

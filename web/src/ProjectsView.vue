@@ -36,7 +36,7 @@ const savingLifecycle = ref(false)
 const confirmDelete = ref(false)
 const session = useSession()
 const statuses = [
-  'queued', 'planned', 'sandbox_ready', 'awaiting_approval',
+  'saved', 'queued', 'planned', 'sandbox_ready', 'awaiting_approval',
   'sandbox_failed', 'changes_requested', 'accepted', 'merged', 'rejected', 'closed',
 ]
 
@@ -67,7 +67,12 @@ async function startTask() {
     const result = await response.json()
     if (!response.ok) throw new Error(result.error?.message ?? 'Could not start the task.')
     if (task.value?.task_id === taskId) {
-      task.value = { ...task.value, run_id: result.run_id, can_start: false }
+      task.value = {
+        ...task.value,
+        status: task.value.status === 'saved' ? 'queued' : task.value.status,
+        run_id: result.run_id,
+        can_start: false,
+      }
     }
   } catch (failure) {
     if (task.value?.task_id === taskId) {

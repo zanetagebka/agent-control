@@ -1,4 +1,4 @@
-"""Accept owner task submissions and queue an isolated Codex run."""
+"""Accept owner task submissions and handle their lifecycle."""
 
 from asyncio import to_thread
 from base64 import b64decode
@@ -8,7 +8,7 @@ import re
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from starlette.requests import ClientDisconnect
 
 from .runners import MANAGED_AGENT_ADAPTER
@@ -27,6 +27,7 @@ class Attachment(BaseModel):
 class TaskSubmission(BaseModel):
     description: str = Field(min_length=1, max_length=4000)
     attachments: list[Attachment] = Field(default_factory=list, max_length=MAX_FILES)
+    start: StrictBool = True
 
 
 def _decode(submission: TaskSubmission) -> tuple[str, dict[str, bytes]]:
@@ -54,8 +55,10 @@ def _decode(submission: TaskSubmission) -> tuple[str, dict[str, bytes]]:
 
 def task_routes(store, registry, folders, host_id, require_origin, failure) -> APIRouter:
     from .postgres_runs import IdempotencyConflict
+    from .postgres_task_attachments import PostgresTaskAttachmentStore
 
     router = APIRouter()
+    task_uploads = PostgresTaskAttachmentStore(store.dsn)
 
     def submit(project_id: str, key: str, raw: bytearray) -> dict:
         try:
@@ -75,12 +78,19 @@ def task_routes(store, registry, folders, host_id, require_origin, failure) -> A
 
         task_id = "task-" + sha256(key.encode()).hexdigest()[:32]
         content = [description, sorted((name, sha256(data).hexdigest()) for name, data in files.items())]
+        if not form.start:
+            content.append("save")
         fingerprint = sha256(json.dumps(content).encode()).hexdigest()
         try:
             project.create(description, agent=MANAGED_AGENT_ADAPTER, submission=(task_id, fingerprint))
             with project.locked_task(task_id) as task:
                 if task["status"] in {"closed", "deleted"}:
                     raise failure(409, "task_archived", "This task has already been archived.")
+                if not form.start:
+                    if not task.get("savedWithoutRun"):
+                        task_uploads.save(project_id, task_id, files)
+                        project.finish_task_save(task_id)
+                    return {"task_id": f"{project_id}:{task_id}", "run_id": None, "state": "saved"}
                 run = store.enqueue_run(
                     f"run-{uuid4().hex}", agent_id=MANAGED_AGENT_ADAPTER,
                     project_id=project_id, task_id=task_id, host_id=host_id, instruction=description,

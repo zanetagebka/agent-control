@@ -620,6 +620,15 @@ class Controller:
         return task
 
     @_serialize_state
+    def finish_task_save(self, task_id: str) -> None:
+        """Publish a web task after its attachments have been saved."""
+        state = self.load()
+        task = self._find_task(state, task_id)
+        if not task.get("savedWithoutRun"):
+            task["savedWithoutRun"] = True
+            self.save(state)
+
+    @_serialize_state
     def set_agent(self, task_id: str, agent: str) -> dict[str, Any]:
         selected_agent = normalize_agent(agent)
         state = self.load()
