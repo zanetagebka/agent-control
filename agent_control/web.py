@@ -15,6 +15,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .paths import controller_home, project_root
 from .project_folders import ProjectFolders
 from .projects import ProjectRegistry
+from .runners import MANAGED_AGENT_ADAPTER
 from .web_agents import agent_routes
 from .web_events import MAX_EVENT_ID, resume_cursor, task_event_stream
 from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
@@ -48,7 +49,7 @@ def _error_response(status: int, code: str, message: str, *, headers=None) -> JS
     )
 
 
-def _task_view(project_id: str, task: dict, run_id: str | None) -> dict:
+def _task_view(project_id: str, task: dict, run_id: str | None, *, can_enqueue: bool) -> dict:
     return {
         "task_id": f"{project_id}:{task['id']}",
         "project_id": project_id,
@@ -56,6 +57,10 @@ def _task_view(project_id: str, task: dict, run_id: str | None) -> dict:
         "status": task["status"],
         "run_id": run_id,
         "updated_at": task["updatedAt"],
+        "can_start": (
+            can_enqueue and run_id is None and task.get("agent") == MANAGED_AGENT_ADAPTER
+            and task["status"] in {"queued", "planned"} and "submissionFingerprint" not in task
+        ),
     }
 
 
@@ -84,6 +89,7 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[parsed.hostname], www_redirect=False)
     runs = events = None
+    can_enqueue = bool(postgres_dsn and folders is not None and host_id)
     if postgres_dsn:
         from psycopg import OperationalError
 
@@ -201,7 +207,7 @@ def create_app(
         selected = [task for task in project.list() if status is None or task["status"] == status]
         current_runs = runs.latest_task_runs(project_id, [task["id"] for task in selected]) if runs else {}
         return {"tasks": [
-            _task_view(project_id, task, current_runs.get(task["id"]))
+            _task_view(project_id, task, current_runs.get(task["id"]), can_enqueue=can_enqueue)
             for task in selected if "submissionFingerprint" not in task or task["id"] in current_runs
         ]}
 
@@ -221,7 +227,7 @@ def create_app(
     def task_details(task_id: str):
         project_id, task = get_task(task_id)
         current_runs = runs.latest_task_runs(project_id, [task["id"]]) if runs else {}
-        return _task_view(project_id, task, current_runs.get(task["id"]))
+        return _task_view(project_id, task, current_runs.get(task["id"]), can_enqueue=can_enqueue)
 
     @protected.get("/runs/{run_id}")
     def run_details(run_id: str):

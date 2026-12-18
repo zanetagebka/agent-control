@@ -366,6 +366,40 @@ class WebReadApiTests(unittest.TestCase):
             self.assertEqual(result.json()["error"]["code"], code)
 
     @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
+    def test_starts_an_existing_codex_task_from_its_details(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from agent_control.web import create_app
+
+        project_id = self.project_ids["project-a"]
+        project = ProjectRegistry(self.state).get(project_id)
+        task = project.create("Read the test README", agent="codex")
+        path = f"/api/v1/tasks/{project_id}:{task['id']}"
+        origin = {"Origin": ORIGIN}
+        app = create_app(
+            self.state, origin=ORIGIN, password_hash=PASSWORD_HASH, postgres_dsn="unused",
+            working_folder=self.state.parent, host_id="mac-a",
+        )
+        run = {"run_id": "run-one", "state": "queued", "host_id": "mac-a"}
+        with (
+            TestClient(app, base_url=ORIGIN) as client,
+            patch("agent_control.postgres_runs.PostgresRunStore.latest_task_runs") as latest,
+            patch("agent_control.postgres_runs.PostgresRunStore.enqueue_run", return_value=run) as enqueue,
+            patch("agent_control.postgres_runs.PostgresRunStore.get_run", return_value=run),
+        ):
+            self.assertEqual(client.post(f"{path}/start", headers=origin).status_code, 401)
+            self.assertEqual(client.post("/api/v1/session", headers=origin, json={"password": PASSWORD}).status_code, 200)
+            self.assertEqual(client.post(f"{path}/start").status_code, 403)
+            latest.return_value = {}
+            self.assertTrue(client.get(path).json()["can_start"])
+            start = client.post(f"{path}/start", headers=origin)
+            self.assertEqual(start.status_code, 202, start.text)
+            latest.return_value = {task["id"]: "run-one"}
+            self.assertEqual(client.post(f"{path}/start", headers=origin).json(), start.json())
+            self.assertFalse(client.get(path).json()["can_start"])
+            enqueue.assert_called_once()
+
+    @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
     def test_submits_a_task_with_attachments_and_retries_the_same_draft(self) -> None:
         from fastapi.testclient import TestClient
         from psycopg import OperationalError

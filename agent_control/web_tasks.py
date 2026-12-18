@@ -13,6 +13,7 @@ from starlette.requests import ClientDisconnect
 
 from .runners import MANAGED_AGENT_ADAPTER
 from .task_attachments import MAX_FILE_BYTES, MAX_FILES, attachment_name
+from .worker import enqueue_task
 
 
 MAX_REQUEST_BYTES = 4 * ((MAX_FILE_BYTES + 2) // 3) + 128 * 1024
@@ -102,5 +103,18 @@ def task_routes(store, registry, folders, host_id, require_origin, failure) -> A
         except ClientDisconnect:
             raise failure(400, "upload_interrupted", "The upload was interrupted.") from None
         return await to_thread(submit, project_id, keys[0], raw)
+
+    @router.post("/tasks/{task_id}/start", status_code=202, dependencies=[Depends(require_origin)])
+    def start_task(task_id: str):
+        project_id, _, local_id = task_id.partition(":")
+        try:
+            run = enqueue_task(store, registry, folders, host_id, project_id, local_id)
+        except KeyError:
+            raise failure(404, "task_not_found", "Task not found.") from None
+        except (OSError, ValueError):
+            raise failure(409, "project_unavailable", "The project is outside the approved folder or unavailable.") from None
+        except RuntimeError as error:
+            raise failure(409, "task_not_ready", str(error)) from None
+        return {"task_id": task_id, "run_id": run["run_id"], "state": run["state"]}
 
     return router

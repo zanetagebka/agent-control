@@ -4,6 +4,7 @@ import { ref, watch } from 'vue'
 import { readApi, statusLabel } from './read-api'
 import NewTaskForm from './NewTaskForm.vue'
 import TaskRunView from './TaskRunView.vue'
+import { request, useSession } from './session'
 
 type Project = { project_id: string; name: string }
 type Task = {
@@ -13,6 +14,7 @@ type Task = {
   status: string
   run_id: string | null
   updated_at: string
+  can_start: boolean
 }
 
 const props = defineProps<{ projectId: string; taskId: string }>()
@@ -25,6 +27,9 @@ const loading = ref(false)
 const error = ref('')
 const refresh = ref(0)
 const creating = ref(false)
+const starting = ref(false)
+const startError = ref('')
+const session = useSession()
 const statuses = [
   'queued', 'planned', 'sandbox_ready', 'awaiting_approval',
   'sandbox_failed', 'changes_requested', 'accepted', 'merged', 'rejected',
@@ -39,7 +44,32 @@ function showCreated(taskId: string) {
   window.location.hash = `projects/${encodeURIComponent(props.projectId)}/tasks/${encodeURIComponent(taskId)}`
 }
 
-watch(() => [props.projectId, props.taskId], () => { creating.value = false })
+watch(() => [props.projectId, props.taskId], () => {
+  creating.value = false
+  startError.value = ''
+})
+
+async function startTask() {
+  if (!task.value || starting.value) return
+  const taskId = task.value.task_id
+  starting.value = true
+  startError.value = ''
+  try {
+    const response = await request(`tasks/${encodeURIComponent(taskId)}/start`, { method: 'POST' })
+    if (response.status === 401) void session.synchronize()
+    const result = await response.json()
+    if (!response.ok) throw new Error(result.error?.message ?? 'Could not start the task.')
+    if (task.value?.task_id === taskId) {
+      task.value = { ...task.value, run_id: result.run_id, can_start: false }
+    }
+  } catch (failure) {
+    if (task.value?.task_id === taskId) {
+      startError.value = failure instanceof Error ? failure.message : 'Could not start the task.'
+    }
+  } finally {
+    starting.value = false
+  }
+}
 
 watch(
   () => [props.projectId, props.taskId, status.value, refresh.value] as const,
@@ -107,6 +137,10 @@ watch(
         <div><dt>Updated</dt><dd>{{ new Date(task.updated_at).toLocaleString('en-GB') }}</dd></div>
         <div v-if="!task.run_id"><dt>Run</dt><dd>No run yet</dd></div>
       </dl>
+      <button v-if="task.can_start" class="primary-button" type="button" :disabled="starting" @click="startTask">
+        {{ starting ? 'Starting task…' : 'Start task' }}
+      </button>
+      <p v-if="startError" class="error" role="alert">{{ startError }}</p>
       <TaskRunView v-if="task.run_id" :key="task.run_id" :task-id="task.task_id" :run-id="task.run_id" />
     </template>
     <template v-else-if="projectId">

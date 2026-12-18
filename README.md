@@ -84,6 +84,8 @@ Select a project to see its tasks and filter them by status. Open a task to see 
 
 Choose **New task** inside a project, enter a description, and optionally attach up to five files totaling 10 MiB. **Create task** queues a Codex run and opens its details. The worker creates a fresh worktree from the registered checkout's current commit and starts the isolated sandbox. Complete Codex device sign-in in the launcher's terminal on the Mac when prompted. The agent can read attachments at `/task-attachments`. The attachments are stored with the run and stay outside Git. Agent roles and provider selection are planned.
 
+Open an existing queued Codex task and choose **Start task** if it has no managed run yet.
+
 ### Agents
 
 **Agents** shows the settings for each registered agent. **Write to the task worktree** defaults to off. Switch it on and select **Save permissions** to let that agent edit files in its assigned worktree on future managed runs. Unrestricted network access is unavailable. Each existing run keeps the permissions captured when it was created.

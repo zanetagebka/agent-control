@@ -718,6 +718,15 @@ class Controller:
                 self.plan(task_id)
             yield self.run(task_id)
 
+    @contextmanager
+    def locked_task(self, task_id: str):
+        """Read a task while serializing operations that change its lifecycle."""
+        with self._state_store.locked():
+            task = self.get(task_id)
+            if task["id"] != task_id:
+                raise KeyError(task_id)
+            yield task
+
     def launch(
         self,
         task_id: str,

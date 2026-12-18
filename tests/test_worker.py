@@ -98,14 +98,13 @@ class WorkerTests(unittest.TestCase):
         self.store.set_claimed_run_state.assert_called_once_with("run-one", "worker-a", "failed")
 
     def test_enqueue_has_a_stable_request_key_per_task(self) -> None:
-        self.store.enqueue_run.return_value = {"host_id": "mac-a"}
+        self.store.latest_task_runs.side_effect = [{}, {self.task["id"]: "run-one"}]
+        self.store.enqueue_run.return_value = {"run_id": "run-one", "host_id": "mac-a"}
+        self.store.get_run.return_value = self.store.enqueue_run.return_value
         arguments = (self.store, self.registry, self.folders, "mac-a", self.project.project_id, self.task["id"])
-        enqueue_task(*arguments)
-        enqueue_task(*arguments)
-        first, second = self.store.enqueue_run.call_args_list
-        self.assertNotEqual(first.args[0], second.args[0])
-        self.assertEqual(first.kwargs, second.kwargs)
-        self.assertEqual(first.kwargs["idempotency_key"], self.task["id"])
+        self.assertEqual(enqueue_task(*arguments), enqueue_task(*arguments))
+        self.store.enqueue_run.assert_called_once()
+        self.assertEqual(self.store.enqueue_run.call_args.kwargs["idempotency_key"], self.task["id"])
 
     @patch("agent_control.worker._run_command")
     def test_web_attachments_are_present_only_during_execution(self, execute) -> None:

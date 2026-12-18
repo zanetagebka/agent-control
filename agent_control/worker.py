@@ -23,24 +23,28 @@ from .task_attachments import attachment_name
 def enqueue_task(
     store, registry: ProjectRegistry, folders: ProjectFolders, host_id: str, project_id: str, task_id: str
 ) -> dict:
-    task = registry.get_approved(project_id, folders).get(task_id)
-    if task["agent"] != MANAGED_AGENT_ADAPTER:
-        raise ValueError("The task must be assigned to Codex.")
-    if "submissionFingerprint" in task:
-        raise ValueError("This task was submitted from the phone app. Retry the original submission there.")
-    run = store.enqueue_run(
-        f"run-{uuid4().hex}",
-        agent_id=MANAGED_AGENT_ADAPTER,
-        project_id=project_id,
-        task_id=task["id"],
-        host_id=host_id,
-        instruction=task["description"],
-        request_scope=f"owner:start:{project_id}",
-        idempotency_key=task["id"],
-    )
-    if run["host_id"] != host_id:
-        raise ValueError("This task is already assigned to another host.")
-    return run
+    project = registry.get_approved(project_id, folders)
+    with project.locked_task(task_id) as task:
+        recent_id = store.latest_task_runs(project_id, [task_id]).get(task_id)
+        if recent_id is not None:
+            run = store.get_run(recent_id)
+            if run["host_id"] != host_id:
+                raise RuntimeError("This task is already assigned to another host.")
+            return run
+        if task["agent"] != MANAGED_AGENT_ADAPTER:
+            raise RuntimeError("The task must be assigned to Codex.")
+        if "submissionFingerprint" in task or task["status"] not in {"queued", "planned"}:
+            raise RuntimeError("This task cannot start a new sandbox.")
+        return store.enqueue_run(
+            f"run-{uuid4().hex}",
+            agent_id=MANAGED_AGENT_ADAPTER,
+            project_id=project_id,
+            task_id=task_id,
+            host_id=host_id,
+            instruction=task["description"],
+            request_scope=f"owner:start:{project_id}",
+            idempotency_key=task_id,
+        )
 
 
 def _run_command(command: list[str]) -> int:
