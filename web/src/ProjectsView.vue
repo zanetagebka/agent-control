@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 
 import { readApi, statusLabel } from './read-api'
+import CodexConnection from './CodexConnection.vue'
 import NewTaskForm from './NewTaskForm.vue'
 import TaskRunView from './TaskRunView.vue'
 import { request, useSession } from './session'
@@ -220,4 +221,5 @@ watch(
     </ul>
     <p v-else>Add a Git repository to see it here.</p>
   </section>
+  <CodexConnection v-if="project && !taskId" :key="project.project_id" :project-id="project.project_id" />
 </template>

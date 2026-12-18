@@ -167,6 +167,7 @@ def _launch(root: Path, state: Path, working_folder: Path) -> int:
             "AGC_WEB_ORIGIN": origin,
             "AGC_POSTGRES_DSN": dsn,
             "AGC_HOST_ID": os.environ.get("AGC_HOST_ID") or hostname,
+            "AGC_REMOTE_CODEX_SIGN_IN": "1",
             "ENV_WORKING_FOLDER": str(working_folder),
         }
         api = stack.enter_context(_process(

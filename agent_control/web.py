@@ -1,6 +1,7 @@
 """The optional Agent Control HTTP API."""
 
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -17,6 +18,7 @@ from .project_folders import ProjectFolders
 from .projects import ProjectRegistry
 from .runners import MANAGED_AGENT_ADAPTER
 from .web_agents import agent_routes
+from .web_codex_login import ProjectCodexConnections, codex_login_routes
 from .web_events import MAX_EVENT_ID, resume_cursor, task_event_stream
 from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
 from .web_pwa import mount_pwa
@@ -75,6 +77,7 @@ def create_app(
     pwa_directory: Path | None = None,
     working_folder: str | Path | None = None,
     host_id: str | None = None,
+    remote_codex_sign_in: bool = False,
 ) -> FastAPI:
     parsed = urlsplit(origin)
     if (
@@ -88,7 +91,17 @@ def create_app(
     sessions = OwnerSessions(password_hash, Path(root))
     registry = ProjectRegistry(root)
     folders = ProjectFolders(working_folder) if working_folder is not None else None
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
+    connections = ProjectCodexConnections(Path(root)) if remote_codex_sign_in and folders is not None else None
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        try:
+            yield
+        finally:
+            if connections is not None:
+                await connections.close()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False, lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[parsed.hostname], www_redirect=False)
     runs = events = None
     can_enqueue = bool(postgres_dsn and folders is not None and host_id)
@@ -318,6 +331,10 @@ def create_app(
         return task_event_stream(read_page, cursor)
 
     protected.include_router(agent_routes(postgres_dsn, require_origin, _failure))
+    if connections is not None:
+        protected.include_router(codex_login_routes(
+            connections, registry, folders, require_session, require_origin, _failure,
+        ))
     if runs is not None and folders is not None and host_id:
         protected.include_router(task_routes(runs, registry, folders, host_id, require_origin, _failure))
     api.include_router(protected)
@@ -355,6 +372,7 @@ def main() -> None:
             pwa_directory=pwa if (pwa / "index.html").is_file() else None,
             working_folder=working_folder,
             host_id=os.environ.get("AGC_HOST_ID"),
+            remote_codex_sign_in=os.environ.get("AGC_REMOTE_CODEX_SIGN_IN") == "1",
         )
     except (ValueError, OSError) as error:
         raise SystemExit(str(error)) from None

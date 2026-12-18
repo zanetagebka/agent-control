@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from time import sleep
 from uuid import uuid4
 
+from .codex_credentials import CodexCredentials
 from .herdr import run_in_herdr
 from .paths import controller_home, ensure_inside
 from .project_folders import ProjectFolders
@@ -109,14 +110,21 @@ def _run_command(command: list[str], *, cancelled=None) -> int | None:
 def process_next_run(
     store, registry: ProjectRegistry, folders: ProjectFolders, host_id: str, worker_id: str, *,
     herdr: str | None = None,
+    project_connections: dict[str, CodexCredentials] | None = None,
 ) -> bool:
-    run = store.claim_next_run(host_id, worker_id)
+    if project_connections is None:
+        run = store.claim_next_run(host_id, worker_id)
+    elif project_connections:
+        run = store.claim_next_run(host_id, worker_id, project_ids=list(project_connections))
+    else:
+        return False
     if run is None:
         return False
     run_id = run["run_id"]
     task_id = run["task_id"]
     started = False
     reply = ""
+    credentials = project_connections[run["project_id"]] if project_connections is not None else None
 
     def cancelled():
         return store.setup_stop_requested(run_id, worker_id)
@@ -126,6 +134,21 @@ def process_next_run(
             raise ValueError("This worker supports the registered Codex agent.")
         project = registry.get_approved(run["project_id"], folders)
         with ExitStack() as stack:
+            if credentials is not None:
+                try:
+                    stack.enter_context(credentials.lease())
+                except BlockingIOError:
+                    if cancelled():
+                        store.finish_setup_stop(run_id)
+                    else:
+                        store.defer_claimed_run(run_id, worker_id)
+                    return False
+                if not credentials.has_sign_in():
+                    if cancelled():
+                        store.finish_setup_stop(run_id)
+                    else:
+                        store.defer_claimed_run(run_id, worker_id)
+                    return False
             stack.enter_context(project.managed_worktree(task_id, MANAGED_AGENT_ADAPTER))
             uploads = None
             prompt = project.agent_prompt(run["instruction"])
@@ -141,24 +164,30 @@ def process_next_run(
             reply_directory = Path(stack.enter_context(TemporaryDirectory(prefix="agc-reply-"))).resolve()
             reply_file = reply_directory / "reply.txt"
             reply_file.touch(mode=0o600, exist_ok=False)
+            codex_home = stack.enter_context(credentials.run_home()) if credentials is not None else None
             execution = project.agent_command(
                 task_id,
                 run=run,
                 attachment_directory=uploads,
                 reply_file=reply_file,
+                codex_home=codex_home,
                 args=[
                     "exec", "--sandbox", "workspace-write" if write_access else "read-only",
                     "--skip-git-repo-check", "--output-last-message", "/task-reply.txt", "--", prompt,
                 ],
             )
-            login = project.agent_command(task_id, run=run, args=["login", "--device-auth"])
-            print(f"{run_id} requires Codex device sign-in for its isolated sandbox.", flush=True)
-            login_exit = _run_command(login["command"], cancelled=cancelled)
-            if login_exit is None or cancelled():
+            if credentials is None:
+                login = project.agent_command(task_id, run=run, args=["login", "--device-auth"])
+                print(f"{run_id} requires Codex device sign-in for its isolated sandbox.", flush=True)
+                login_exit = _run_command(login["command"], cancelled=cancelled)
+                if login_exit is None:
+                    store.finish_setup_stop(run_id)
+                    return True
+                if login_exit != 0 and not cancelled():
+                    raise RuntimeError("Codex device sign-in failed.")
+            if cancelled():
                 store.finish_setup_stop(run_id)
                 return True
-            if login_exit != 0:
-                raise RuntimeError("Codex device sign-in failed.")
             store.set_claimed_run_state(run_id, worker_id, "active")
             started = True
             if herdr:
@@ -237,12 +266,23 @@ def main(argv: list[str] | None = None) -> int:
             except BlockingIOError:
                 raise RuntimeError("A worker already owns this controller directory.") from None
             with store.worker_host_lock(host_id):
+                remote_sign_in = os.environ.get("AGC_REMOTE_CODEX_SIGN_IN") == "1"
                 recovered = store.recover_interrupted_runs(host_id)
                 if recovered:
                     print(f"{recovered} interrupted run(s) require manual inspection.", flush=True)
                 worker_id = uuid4().hex
                 while True:
-                    worked = process_next_run(store, registry, folders, host_id, worker_id, herdr=args.herdr)
+                    connections = None
+                    if remote_sign_in:
+                        projects, _ = registry.list()
+                        connections = {
+                            entry["project_id"]: credentials
+                            for entry in projects
+                            if (credentials := CodexCredentials(root, entry["project_id"])).ready_for_run()
+                        }
+                    worked = process_next_run(
+                        store, registry, folders, host_id, worker_id, herdr=args.herdr, project_connections=connections,
+                    )
                     if args.once:
                         return 0
                     if not worked:

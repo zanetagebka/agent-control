@@ -57,8 +57,11 @@ class CodexIsolationTests(unittest.TestCase):
         with TemporaryDirectory(prefix="agc-fake-docker-") as directory:
             attachments = Path(directory).resolve() / "attachments"
             attachments.mkdir()
+            codex_home = Path(directory).resolve() / "run-home"
+            codex_home.mkdir()
             invocation = self.controller.agent_command(
-                run["task_id"], agent="codex", run=run, attachment_directory=attachments,
+                run["task_id"], agent="codex", run=run,
+                attachment_directory=attachments, codex_home=codex_home,
             )["command"]
             docker = Path(directory) / "docker"
             docker.write_text("""#!/bin/sh
@@ -86,6 +89,8 @@ esac
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(f"target=/workspace,{mount_option},readonly", result.stdout)
                     self.assertIn(f"source={attachments},target=/task-attachments,readonly,{mount_option}", result.stdout)
+                    self.assertIn(f"source={codex_home},target=/agc-codex-home,{mount_option}", result.stdout)
+                    self.assertIn("target=/agc-codex-home/sessions,volume-nocopy", result.stdout)
                     self.assertIn("HTTPS_PROXY=http://172.30.0.2:3128", result.stdout)
                     steps = result.stdout.splitlines()
                     self.assertLess(steps.index("connect network-id proxy-id"), steps.index("--init"))

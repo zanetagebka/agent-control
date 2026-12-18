@@ -203,7 +203,7 @@ class PostgresRunStore:
                     self._record_run_state(connection, run)
             yield
 
-    def claim_next_run(self, host_id: str, worker_id: str):
+    def claim_next_run(self, host_id: str, worker_id: str, *, project_ids: list[str] | None = None):
         """Move one run on this host from queued to starting and record its owner."""
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             claimed = connection.execute(
@@ -211,6 +211,7 @@ class PostgresRunStore:
                 WITH next_run AS (
                     SELECT run_id FROM runs
                     WHERE host_id = %s AND state = 'queued'
+                      AND (%s::text[] IS NULL OR project_id = ANY(%s::text[]))
                     ORDER BY created_at, run_id
                     LIMIT 1
                     FOR UPDATE SKIP LOCKED
@@ -221,11 +222,26 @@ class PostgresRunStore:
                 WHERE runs.run_id = next_run.run_id
                 RETURNING runs.*
                 """,
-                (host_id, worker_id),
+                (host_id, project_ids, project_ids, worker_id),
             ).fetchone()
             if claimed is not None:
                 self._record_run_state(connection, claimed)
             return claimed
+
+    def defer_claimed_run(self, run_id: str, worker_id: str) -> None:
+        """Release a claim that could not begin due to a pending project sign-in."""
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            run = connection.execute(
+                """
+                UPDATE runs
+                SET state = 'queued', claimed_by = NULL, claimed_at = NULL
+                WHERE run_id = %s AND state = 'starting' AND claimed_by = %s
+                RETURNING *
+                """,
+                (run_id, worker_id),
+            ).fetchone()
+            if run is not None:
+                self._record_run_state(connection, run)
 
     def set_claimed_run_state(self, run_id: str, worker_id: str, state: str, *, reply: str = "") -> None:
         previous = {

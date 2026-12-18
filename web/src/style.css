@@ -43,6 +43,8 @@ textarea { resize: vertical; }
 .new-task-form { display: grid; gap: .65rem; }
 .new-task-actions, .task-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; }
 .task-actions p { width: 100%; }
+.device-code { font-size: 1.4rem; letter-spacing: .12em; }
+.project-connection { margin-top: 1rem; }
 .new-task-form small { color: var(--muted); }
 select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit; background: #101821; border: 1px solid #536a7b; border-radius: .55rem; }
 .back-link { display: inline-flex; align-items: center; min-height: 2.75rem; margin-bottom: .65rem; color: var(--accent); }

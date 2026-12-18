@@ -30,7 +30,8 @@ let historyOpen = false
 let source: EventSource | undefined
 
 const summaries: Partial<Record<string, string>> = {
-  starting: 'The worker is preparing the sandbox. Complete Codex device sign-in on your Mac when prompted.',
+  queued: 'The task is waiting for the worker.',
+  starting: 'The worker is preparing the sandbox.',
   stop_requested: 'The worker is stopping sandbox setup.',
   waiting_for_decision: 'The agent is waiting for your answer.',
   failed: 'The run failed.',
@@ -170,6 +171,12 @@ onBeforeUnmount(() => {
     <template v-else>
       <p class="task-status">{{ statusLabel(state) }}</p>
       <p v-if="summary">{{ summary }}</p>
+      <a
+        v-if="state === 'queued' || state === 'starting' || state === 'failed'"
+        :href="`#projects/${encodeURIComponent(taskId.split(':')[0])}`"
+      >
+        Check the Codex connection
+      </a>
     </template>
     <button class="secondary-button" type="button" :disabled="runLoading" @click="loadRun">
       Refresh run status

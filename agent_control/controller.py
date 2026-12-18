@@ -692,6 +692,7 @@ class Controller:
         run: dict[str, Any] | None = None,
         attachment_directory: Path | None = None,
         reply_file: Path | None = None,
+        codex_home: Path | None = None,
     ) -> dict[str, Any]:
         state = self.load()
         task = self._find_task(state, task_id)
@@ -707,7 +708,7 @@ class Controller:
         selected_agent = normalize_agent(agent or task.get("agent"))
         return build_agent_invocation(
             selected_agent, task["worktree"], args or [], run=run, attachment_directory=attachment_directory,
-            reply_file=reply_file,
+            reply_file=reply_file, codex_home=codex_home,
         )
 
     @contextmanager

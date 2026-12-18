@@ -4,7 +4,7 @@ import unittest
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -220,6 +220,36 @@ class WebReadApiTests(unittest.TestCase):
         self.assertEqual(registration.status_code, 405)
         self.assertEqual((self.state / "projects.json").read_bytes(), registry_before)
         self.assertFalse((repository / ".agent-sandbox").exists())
+
+    def test_phone_codex_connection_requires_owner_origin_and_private_project(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from agent_control.web import create_app
+
+        origin = {"Origin": ORIGIN}
+        project_id = self.project_ids["project-a"]
+        path = f"/api/v1/projects/{project_id}/codex-connection"
+        app = create_app(
+            self.state, origin=ORIGIN, password_hash=PASSWORD_HASH, working_folder=self.state.parent,
+            remote_codex_sign_in=True,
+        )
+        with (
+            TestClient(app, base_url=ORIGIN) as client,
+            patch("agent_control.web_codex_login.CodexDeviceLogin.start", new_callable=AsyncMock) as start,
+        ):
+            start.return_value = {"status": "connecting", "challenge": {"code": "TEST-1234"}}
+            self.assertEqual(client.get(path).status_code, 401)
+            self.assertEqual(client.post("/api/v1/session", headers=origin, json={"password": PASSWORD}).status_code, 200)
+            self.assertEqual(client.get(path).json()["status"], "sign_in_required")
+            self.assertEqual(client.post(path, json={"private_project": True}).status_code, 403)
+            self.assertEqual(client.post(path, headers=origin, json={"private_project": False}).status_code, 422)
+            self.assertEqual(client.post(path.replace(project_id, "missing"), headers=origin,
+                                         json={"private_project": True}).status_code, 404)
+            start.assert_not_awaited()
+            self.assertEqual(client.post(path, headers=origin, json={"private_project": True}).status_code, 200)
+            start.assert_awaited_once()
+            other = path.replace(project_id, self.project_ids["project-b"])
+            self.assertEqual(client.get(other).json(), {"status": "sign_in_required", "error": None})
 
     def test_project_picker_registers_a_dirty_checkout_without_following_symlinks(self) -> None:
         from fastapi.testclient import TestClient

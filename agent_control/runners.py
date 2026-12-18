@@ -38,6 +38,7 @@ def build_agent_invocation(
     agent: str, worktree: str, args: list[str] | None = None, *, run: dict[str, Any] | None = None,
     attachment_directory: Path | None = None,
     reply_file: Path | None = None,
+    codex_home: Path | None = None,
 ) -> dict[str, Any]:
     selected = normalize_agent(agent)
     raw_args = list(args or [])
@@ -71,6 +72,10 @@ def build_agent_invocation(
         if run is None:
             raise ValueError("A reply file requires an isolated run.")
         isolation_args.extend(["--reply-file", str(reply_file)])
+    if codex_home is not None:
+        if run is None:
+            raise ValueError("A temporary Codex home requires an isolated run.")
+        isolation_args.extend(["--codex-home", str(codex_home)])
     return {
         "agent": selected,
         "worktree": worktree,

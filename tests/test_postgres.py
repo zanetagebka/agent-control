@@ -128,6 +128,7 @@ class PostgresStoreTests(unittest.TestCase):
             self.assertEqual(first["task_id"], second["task_id"])
             self.assertEqual(first["state"], "queued")
             self.assertIsNone(self.store.claim_next_run("mac-b", "worker-other-host"))
+            self.assertIsNone(self.store.claim_next_run("mac-a", "worker-unconnected-project", project_ids=["other"]))
 
             changed = {**request, "instruction": "Read a different file"}
             with self.assertRaises(IdempotencyConflict):

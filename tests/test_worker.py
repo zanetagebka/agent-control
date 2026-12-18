@@ -3,7 +3,7 @@ import signal
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 from agent_control.project_folders import ProjectFolders
 from agent_control.projects import ProjectRegistry
@@ -36,8 +36,11 @@ class WorkerTests(unittest.TestCase):
         self.store.claim_next_run.return_value = self.claim
         self.store.setup_stop_requested.return_value = False
 
-    def process(self, *, herdr=None):
-        return process_next_run(self.store, self.registry, self.folders, "mac-a", "worker-a", herdr=herdr)
+    def process(self, *, herdr=None, project_connections=None):
+        return process_next_run(
+            self.store, self.registry, self.folders, "mac-a", "worker-a", herdr=herdr,
+            project_connections=project_connections,
+        )
 
     @patch("agent_control.worker._run_command", return_value=0)
     def test_worktree_scope_and_permissions_come_from_the_claim(self, execute) -> None:
@@ -67,6 +70,25 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(self.process())
         execute.assert_called_once()
         self.store.set_claimed_run_state.assert_called_once_with("run-one", "worker-a", "failed")
+
+    @patch("agent_control.worker._run_command", return_value=0)
+    def test_phone_connected_worker_does_not_start_device_login_per_task(self, execute):
+        credentials = MagicMock()
+        home = self.folders.root.parent / "temporary-codex-home"
+        credentials.run_home.return_value.__enter__.return_value = home
+        connections = {self.project.project_id: credentials}
+        self.assertTrue(self.process(project_connections=connections))
+        self.store.claim_next_run.assert_called_once_with("mac-a", "worker-a", project_ids=list(connections))
+        execute.assert_called_once()
+        command = execute.call_args.args[0]
+        self.assertIn("exec", command)
+        self.assertNotIn("--device-auth", command)
+        self.assertEqual(command[command.index("--codex-home") + 1], str(home))
+        self.store.set_claimed_run_state.assert_called_with("run-one", "worker-a", "finished")
+
+    def test_phone_worker_leaves_tasks_queued_without_a_project_connection(self):
+        self.assertFalse(self.process(project_connections={}))
+        self.store.claim_next_run.assert_not_called()
 
     @patch("agent_control.worker._run_command", return_value=None)
     def test_canceling_device_sign_in_never_launches_the_agent(self, execute) -> None:
