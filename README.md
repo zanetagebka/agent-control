@@ -92,6 +92,8 @@ Use **Close task** to preserve the task and its history under the **Closed** sta
 
 Open a closed task and choose **Reopen task** to restore its previous status and history. Restart a stopped run explicitly.
 
+If a run failed or was stopped before the worktree was created, choose **Retry task** in its details. Agent Control keeps the original run in the history and schedules a fresh sandbox with the task's attachments.
+
 ### Agents
 
 **Agents** shows the settings for each registered agent. **Write to the task worktree** defaults to off. Switch it on and select **Save permissions** to let that agent edit files in its assigned worktree on future managed runs. Unrestricted network access is unavailable. Each existing run keeps the permissions captured when it was created.

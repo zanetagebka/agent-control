@@ -11,6 +11,7 @@ Unreleased entries show when the change was recorded. Released versions use the 
 - **2026-12-18** Added a Start task action for queued Codex tasks without a managed run.
 - **2026-12-18** Added task closing and removal from the project list with queued-run cancellation.
 - **2026-12-18** Added reopening a closed task without losing its previous status, worktree, or history.
+- **2026-12-18** Added retrying a failed or stopped task when no worktree was created.
 - **2026-12-18** Added the saved Codex reply to the task conversation view.
 - **2026-12-18** Added an opt-in 30-day sign-in for personal devices that survives an API restart.
 - **2026-12-18** Added a local Codex worker pilot with a host-scoped queue, per-run permission enforcement, and restart recovery.

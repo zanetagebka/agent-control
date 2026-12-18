@@ -6,7 +6,7 @@ from unittest.mock import Mock, call, patch
 
 from agent_control.project_folders import ProjectFolders
 from agent_control.projects import ProjectRegistry
-from agent_control.worker import enqueue_task, process_next_run
+from agent_control.worker import enqueue_task, process_next_run, retry_task_setup
 
 
 class WorkerTests(unittest.TestCase):
@@ -105,6 +105,24 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(enqueue_task(*arguments), enqueue_task(*arguments))
         self.store.enqueue_run.assert_called_once()
         self.assertEqual(self.store.enqueue_run.call_args.kwargs["idempotency_key"], self.task["id"])
+
+    def test_retry_reuses_the_task_and_attachments_and_does_not_duplicate_a_run(self) -> None:
+        self.project.plan(self.task["id"])
+        failed = {"run_id": "failed-run", "state": "failed", "host_id": "mac-a", "instruction": "Read note"}
+        retried = {"run_id": "new-run", "state": "queued", "host_id": "mac-a", "request_scope": "owner:retry:failed-run"}
+        self.store.latest_task_runs.side_effect = [{self.task["id"]: key} for key in ("failed-run", "new-run")]
+        self.store.get_run.side_effect = [failed, retried]
+        self.store.run_attachments.return_value = {"note.txt": b"original"}
+        self.store.enqueue_run.return_value = retried
+        args = (self.store, self.registry, self.folders, "mac-a", self.project.project_id, self.task["id"], "failed-run")
+
+        self.assertEqual(retry_task_setup(*args), retried)
+        self.assertEqual(retry_task_setup(*args), retried)
+        self.store.enqueue_run.assert_called_once()
+        queued = self.store.enqueue_run.call_args.kwargs
+        self.assertEqual(queued["task_id"], self.task["id"])
+        self.assertEqual(queued["attachments"], {"note.txt": b"original"})
+        self.assertEqual(queued["idempotency_key"], "failed-run")
 
     @patch("agent_control.worker._run_command")
     def test_web_attachments_are_present_only_during_execution(self, execute) -> None:

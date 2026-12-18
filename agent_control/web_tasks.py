@@ -13,7 +13,7 @@ from starlette.requests import ClientDisconnect
 
 from .runners import MANAGED_AGENT_ADAPTER
 from .task_attachments import MAX_FILE_BYTES, MAX_FILES, attachment_name
-from .worker import enqueue_task
+from .worker import enqueue_task, retry_task_setup
 
 
 MAX_REQUEST_BYTES = 4 * ((MAX_FILE_BYTES + 2) // 3) + 128 * 1024
@@ -118,6 +118,19 @@ def task_routes(store, registry, folders, host_id, require_origin, failure) -> A
             raise failure(409, "project_unavailable", "The project is outside the approved folder or unavailable.") from None
         except RuntimeError as error:
             raise failure(409, "task_not_ready", str(error)) from None
+        return {"task_id": task_id, "run_id": run["run_id"], "state": run["state"]}
+
+    @router.post("/tasks/{task_id}/runs/{run_id}/retry", status_code=202, dependencies=[Depends(require_origin)])
+    def retry_task(task_id: str, run_id: str):
+        project_id, _, local_id = task_id.partition(":")
+        try:
+            run = retry_task_setup(store, registry, folders, host_id, project_id, local_id, run_id)
+        except KeyError:
+            raise failure(404, "run_not_found", "Run not found.") from None
+        except (OSError, ValueError):
+            raise failure(409, "project_unavailable", "The project is outside the approved folder or unavailable.") from None
+        except RuntimeError as error:
+            raise failure(409, "retry_unavailable", str(error)) from None
         return {"task_id": task_id, "run_id": run["run_id"], "state": run["state"]}
 
     def archive(task_id: str, *, delete: bool):

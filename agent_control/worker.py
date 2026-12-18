@@ -46,6 +46,38 @@ def enqueue_task(
             idempotency_key=task_id,
         )
 
+def can_retry_setup(task: dict, run: dict) -> bool:
+    return (
+        task["status"] in {"queued", "planned"} and not task.get("worktree")
+        and task["agent"] == MANAGED_AGENT_ADAPTER and run["state"] in {"failed", "stopped"}
+    )
+
+
+def retry_task_setup(
+    store, registry: ProjectRegistry, folders: ProjectFolders,
+    host_id: str, project_id: str, task_id: str, failed_run_id: str,
+) -> dict:
+    project = registry.get_approved(project_id, folders)
+    scope = f"owner:retry:{failed_run_id}"
+    with project.locked_task(task_id) as task:
+        recent_id = store.latest_task_runs(project_id, [task_id]).get(task_id)
+        if recent_id is None:
+            raise KeyError(failed_run_id)
+        run = store.get_run(recent_id)
+        if run["host_id"] != host_id:
+            raise RuntimeError("The run belongs to another Mac.")
+        if recent_id != failed_run_id:
+            if run["request_scope"] == scope:
+                return run
+            raise RuntimeError("This run is no longer current. Refresh the task before retrying.")
+        if not can_retry_setup(task, run):
+            raise RuntimeError("This run cannot retry sandbox setup.")
+        return store.enqueue_run(
+            f"run-{uuid4().hex}", agent_id=MANAGED_AGENT_ADAPTER, project_id=project_id,
+            task_id=task_id, host_id=host_id, instruction=run["instruction"],
+            request_scope=scope, idempotency_key=failed_run_id, attachments=store.run_attachments(failed_run_id),
+        )
+
 
 def _run_command(command: list[str]) -> int:
     return subprocess.run(command, stdin=subprocess.DEVNULL, check=False).returncode
@@ -70,7 +102,7 @@ def process_next_run(
             stack.enter_context(project.managed_worktree(task_id, MANAGED_AGENT_ADAPTER))
             uploads = None
             prompt = project.agent_prompt(run["instruction"])
-            if (run.get("request_scope") or "").startswith("owner:submit:"):
+            if (run.get("request_scope") or "").startswith(("owner:submit:", "owner:retry:")):
                 files = store.run_attachments(run_id)
                 if files:
                     uploads = Path(stack.enter_context(TemporaryDirectory(prefix="agc-attachments-"))).resolve()

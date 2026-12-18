@@ -22,6 +22,7 @@ from .web_password import MAX_PASSWORD_LENGTH, PasswordHash
 from .web_pwa import mount_pwa
 from .web_sessions import REMEMBERED_SESSION_SECONDS, SESSION_COOKIE, SESSION_SECONDS, LoginThrottled, OwnerSessions
 from .web_tasks import task_routes
+from .worker import can_retry_setup
 
 
 class LoginRequest(BaseModel):
@@ -244,6 +245,7 @@ def create_app(
             raise _failure(404, "run_not_found", "Run not found") from None
         if task["id"] != task_id or task["status"] == "deleted":
             raise _failure(404, "run_not_found", "Run not found")
+        is_current = runs.latest_task_runs(project_id, [task_id]).get(task_id) == run_id
         return {
             "run_id": run_id,
             "project_id": project_id,
@@ -251,7 +253,8 @@ def create_app(
             "agent_id": run["agent_id"],
             "state": run["state"],
             "reply": events.last_agent_reply(run_id) if run["state"] == "finished" else None,
-            "is_current": runs.latest_task_runs(project_id, [task_id]).get(task_id) == run_id,
+            "is_current": is_current,
+            "can_retry": can_enqueue and is_current and can_retry_setup(task, run),
         }
 
     def event_page(project_id: str, after: int, limit: int, *, local_task_id: str | None = None):

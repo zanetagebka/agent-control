@@ -2,16 +2,20 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { readApi, statusLabel } from './read-api'
-import { useSession } from './session'
+import { request, useSession } from './session'
 
-type Run = { state: string; reply: string | null }
+type Run = { state: string; reply: string | null; can_retry: boolean }
 type TaskEvent = { event_cursor: string; run_id: string | null; type: string; created_at: string; data: { state?: string; text?: string } }
 type EventPage = { events: TaskEvent[] }
 
 const props = defineProps<{ taskId: string; runId: string }>()
+const emit = defineEmits<{ retried: [runId: string] }>()
 const session = useSession()
 const state = ref('')
 const reply = ref('')
+const canRetry = ref(false)
+const retrying = ref(false)
+const retryError = ref('')
 const runLoading = ref(false)
 const runError = ref('')
 const events = ref<TaskEvent[]>([])
@@ -44,6 +48,7 @@ async function loadRun() {
     if (updatesAtStart === statusUpdates) {
       state.value = run.state
       reply.value = run.reply ?? ''
+      canRetry.value = run.can_retry
     }
   } catch (failure) {
     if (updatesAtStart === statusUpdates) {
@@ -51,6 +56,24 @@ async function loadRun() {
     }
   } finally {
     runLoading.value = false
+  }
+}
+
+async function retryRun() {
+  if (retrying.value) return
+  retrying.value = true
+  retryError.value = ''
+  try {
+    const url = `tasks/${encodeURIComponent(props.taskId)}/runs/${encodeURIComponent(props.runId)}/retry`
+    const response = await request(url, { method: 'POST' })
+    if (response.status === 401) void session.synchronize()
+    const result = await response.json().catch(() => undefined)
+    if (!response.ok || !result?.run_id) throw new Error(result?.error?.message ?? 'Could not retry the run.')
+    emit('retried', result.run_id)
+  } catch (failure) {
+    retryError.value = failure instanceof Error ? failure.message : 'Could not retry the run.'
+  } finally {
+    retrying.value = false
   }
 }
 
@@ -81,7 +104,7 @@ function startEvents() {
     statusUpdates++
     state.value = event.data.state
     runError.value = ''
-    if (state.value === 'finished') void loadRun()
+    if (['finished', 'failed', 'stopped'].includes(state.value)) void loadRun()
   }
   stream.onerror = () => {
     if (source !== stream || stream.readyState !== EventSource.CLOSED) return
@@ -144,6 +167,10 @@ onBeforeUnmount(() => {
     <button class="secondary-button" type="button" :disabled="runLoading" @click="loadRun">
       Refresh run status
     </button>
+    <button v-if="canRetry" class="primary-button" type="button" :disabled="retrying" @click="retryRun">
+      {{ retrying ? 'Retrying…' : 'Retry task' }}
+    </button>
+    <p v-if="retryError" class="error" role="alert">{{ retryError }}</p>
     <section class="task-conversation" aria-label="Conversation">
       <h3>Conversation</h3>
       <p v-if="reply" class="agent-reply">{{ reply }}</p>

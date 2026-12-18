@@ -77,6 +77,10 @@ async function startTask() {
   }
 }
 
+function showRetried(runId: string) {
+  if (task.value) task.value = { ...task.value, run_id: runId }
+}
+
 async function changeTask(action: 'close' | 'delete' | 'reopen') {
   if (!task.value || savingLifecycle.value) return
   const taskId = task.value.task_id
@@ -174,7 +178,9 @@ watch(
         {{ starting ? 'Starting task…' : 'Start task' }}
       </button>
       <p v-if="startError" class="error" role="alert">{{ startError }}</p>
-      <TaskRunView v-if="task.run_id" :key="task.run_id" :task-id="task.task_id" :run-id="task.run_id" />
+      <TaskRunView
+        v-if="task.run_id" :key="task.run_id" :task-id="task.task_id" :run-id="task.run_id" @retried="showRetried"
+      />
       <div v-if="task.can_manage" class="task-actions">
         <template v-if="confirmDelete">
           <p>Remove this task from the project list? Its files and run history will be retained on the Mac.</p>
