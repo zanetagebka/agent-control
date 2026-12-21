@@ -67,9 +67,10 @@ const confirmDelete = ref(false)
 const page = ref<number | null>(null)
 const older = ref<number | null>(null)
 const pendingStates = ['queued', 'starting', 'active', 'waiting_for_decision', 'stop_requested']
-const turnPending = computed(() => pendingStates.includes(turns.value.at(-1)?.state ?? ''))
+const activeState = computed(() => latestTurn.value?.state ?? details.value?.state ?? null)
+const turnPending = computed(() => activeState.value !== null && pendingStates.includes(activeState.value))
 const currentActivity = computed(() => {
-  const state = details.value?.state
+  const state = activeState.value
   if (state === 'queued') return 'Message queued on your Mac.'
   if (state === 'starting' && !details.value?.worktree_ready) return 'Creating an isolated task worktree.'
   if (state === 'starting') return 'Preparing the agent sandbox.'
@@ -87,7 +88,8 @@ const currentActivity = computed(() => {
 })
 let timer: number | undefined
 let alive = true
-let loadingDetails = false
+let syncVersion = 0
+let activeDetailsRequest = 0
 let createKey: string | undefined
 let messageKey: string | undefined
 let seenRun: string | undefined
@@ -144,27 +146,33 @@ async function post(path: string, body?: unknown, key?: string) {
   return result
 }
 
-async function loadDetails() {
-  if (loadingDetails) return
-  loadingDetails = true
+async function loadDetails(options: { force?: boolean } = {}) {
+  if (!options.force && activeDetailsRequest !== 0) return
+  const requestVersion = ++syncVersion
+  activeDetailsRequest = requestVersion
   try {
     const updated = await readApi<Details>(detailsPath())
-    if (!alive) return
+    if (!alive || requestVersion !== syncVersion) return
     const hadDetails = Boolean(details.value)
     if (!updated.task_attached && !hadDetails) {
       const { tasks: available } = await readApi<{ tasks: Task[] }>(
         `projects/${encodeURIComponent(updated.project_id)}/tasks`,
       )
-      if (!alive) return
+      if (!alive || requestVersion !== syncVersion) return
       tasks.value = available.filter((task) => !['closed', 'deleted', 'merged', 'rejected'].includes(task.status))
     }
     const newIds = new Set(updated.turns.map((turn) => turn.run_id))
-    const hasOverlap = turns.value.some((turn) => newIds.has(turn.run_id))
-    if (hasOverlap) {
-      const firstUpdated = turns.value.findIndex((turn) => newIds.has(turn.run_id))
-      const previous = turns.value.slice(0, firstUpdated)
+    const firstUpdated = turns.value.findIndex((turn) => newIds.has(turn.run_id))
+    if (firstUpdated >= 0) {
+      const previous = turns.value.slice(0, firstUpdated).filter((turn) => !newIds.has(turn.run_id))
       turns.value = [...previous, ...updated.turns]
-      if (older.value !== null) older.value = turns.value.length
+      if (updated.next_offset === null) {
+        older.value = null
+      } else if (older.value !== null) {
+        older.value = Math.max(updated.next_offset, turns.value.length)
+      } else if (previous.length === 0) {
+        older.value = updated.next_offset
+      }
     } else {
       turns.value = updated.turns
       older.value = updated.next_offset
@@ -175,13 +183,14 @@ async function loadDetails() {
       && (latest.reply || ['failed', 'outcome_unknown'].includes(latest.state))) {
       try {
         await post(`${detailsPath()}/seen`, { run_id: latest.run_id })
+        if (!alive || requestVersion !== syncVersion) return
         seenRun = latest.run_id
       } catch {
         // A failed receipt leaves the entry in Inbox.
       }
     }
   } finally {
-    loadingDetails = false
+    if (activeDetailsRequest === requestVersion) activeDetailsRequest = 0
   }
 }
 
@@ -199,9 +208,10 @@ function changeLifecycle(change: 'close' | 'reopen' | 'delete') {
   return action(async () => {
     await post(`${detailsPath()}/${change}`)
     if (!alive) return
+    syncVersion++
     confirmDelete.value = false
     if (change === 'delete') window.location.hash = '#sessions'
-    else await loadDetails()
+    else await loadDetails({ force: true })
   })
 }
 
@@ -231,7 +241,9 @@ function attach() {
   return action(async () => {
     if (!taskId.value) return
     await post(`${detailsPath()}/task`, { task_id: taskId.value })
-    await loadDetails()
+    if (!alive) return
+    syncVersion++
+    await loadDetails({ force: true })
   })
 }
 
@@ -242,6 +254,7 @@ function send() {
     messageKey ??= crypto.randomUUID()
     const accepted = await post(`${detailsPath()}/messages`, { text: message }, messageKey)
     if (!alive) return
+    syncVersion++
     followingLatest.value = true
     if (!turns.value.some((turn) => turn.run_id === accepted.run_id)) {
       turns.value = [...turns.value, {
@@ -251,9 +264,12 @@ function send() {
         state: accepted.state,
       }]
     }
+    if (details.value) {
+      details.value = { ...details.value, task_attached: true, state: accepted.state }
+    }
     text.value = ''
     messageKey = undefined
-    await loadDetails()
+    await loadDetails({ force: true })
   })
 }
 
@@ -269,24 +285,36 @@ function answerDecision(optionId: string) {
       option_id: optionId,
     }, answerAttempt.key)
     if (!alive) return
+    syncVersion++
     if (details.value?.decision?.decision_id === decision.decision_id) {
       details.value = { ...details.value, decision: null }
     }
-    await loadDetails()
+    await loadDetails({ force: true })
   })
 }
 
 function loadOlder() {
   return action(async () => {
     if (older.value === null) return
-    const result = await readApi<Details>(`${detailsPath()}?offset=${older.value}`)
-    if (!alive) return
+    const requestVersion = ++syncVersion
+    const anchorId = turns.value[0]?.run_id
+    const queryOffset = anchorId && older.value > 0 ? older.value - 1 : older.value
+    const result = await readApi<Details>(`${detailsPath()}?offset=${queryOffset}`)
+    if (!alive || requestVersion !== syncVersion) return
+    const anchorIndex = anchorId ? result.turns.findIndex((turn) => turn.run_id === anchorId) : -1
+    if (anchorId && anchorIndex === -1) {
+      await loadDetails({ force: true })
+      return
+    }
     const previousFirst = turnList.value?.firstElementChild
     const previousTop = previousFirst?.getBoundingClientRect().top
     const displayed = new Set(turns.value.map((turn) => turn.run_id))
-    turns.value = [...result.turns.filter((turn) => !displayed.has(turn.run_id)), ...turns.value]
+    const olderSlice = anchorIndex >= 0 ? result.turns.slice(0, anchorIndex) : result.turns
+    const prepended = olderSlice.filter((turn) => !displayed.has(turn.run_id))
+    turns.value = [...prepended, ...turns.value]
     older.value = result.next_offset
     await nextTick()
+    if (!alive || requestVersion !== syncVersion) return
     if (previousFirst && previousTop !== undefined) {
       window.scrollBy(0, previousFirst.getBoundingClientRect().top - previousTop)
     }
@@ -298,14 +326,14 @@ function startPreview() {
   return action(async () => {
     const result = await post(`${detailsPath()}/preview`)
     if (!alive) return
-    details.value = { ...details.value!, preview_url: result.url }
+    if (details.value) details.value = { ...details.value, preview_url: result.url }
   })
 }
 
 async function initialize() {
   loading.value = true
   await action(async () => {
-    if (props.sessionId) await loadDetails()
+    if (props.sessionId) await loadDetails({ force: true })
     else {
       const registered = await readApi<{ projects: Project[] }>('projects')
       if (!alive) return
@@ -379,7 +407,7 @@ onUnmounted(() => {
     <template v-else-if="details">
       <p>{{ details.project_name }}</p>
       <h2>{{ details.task_description ?? 'New session' }}</h2>
-      <section v-if="details.task_attached" class="session-progress" :data-state="details.state ?? 'idle'"
+      <section v-if="details.task_attached" class="session-progress" :data-state="activeState ?? 'idle'"
         role="status" aria-live="polite">
         <strong>{{ details.closed ? 'Session closed.' : currentActivity || 'Ready. Sending a message will start the agent.' }}</strong>
         <p v-if="!details.worktree_ready">The first message creates a separate Git worktree for this task.</p>
