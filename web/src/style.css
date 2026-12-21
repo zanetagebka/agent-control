@@ -152,6 +152,24 @@ select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit
   white-space: pre-wrap;
 }
 
+.jump-to-latest {
+  position: fixed;
+  inset: auto max(1.25rem, env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) auto;
+  z-index: 1;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  color: #10261f;
+  background: var(--accent);
+  font-size: 1.4rem;
+  font-weight: 700;
+}
+
+@media (max-width: 699px) {
+  .jump-to-latest { bottom: calc(4.3rem + env(safe-area-inset-bottom)); }
+}
+
 .session-decision {
   display: grid;
   gap: .65rem;

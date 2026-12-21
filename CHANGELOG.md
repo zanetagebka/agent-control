@@ -43,6 +43,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Changed
 
+- **2026-12-21** Kept chat scroll position during refreshes and added a jump to the latest message.
+
 - **2026-12-21** Separated unread replies from sessions that need action in Inbox and limited the navigation badge to items that need action.
 
 - **2026-12-18** Session details show when a turn is queued, creating a task worktree, preparing its sandbox, running, or finished.

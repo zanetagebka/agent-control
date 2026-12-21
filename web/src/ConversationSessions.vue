@@ -54,7 +54,7 @@ const tasks = ref<Task[]>([])
 const details = ref<Details>()
 const turns = ref<Turn[]>([])
 const turnList = ref<HTMLOListElement | null>(null)
-const decisionCard = ref<HTMLElement | null>(null)
+const followingLatest = ref(true)
 const latestTurn = computed(() => turns.value.at(-1))
 const projectId = ref('')
 const taskId = ref('')
@@ -93,22 +93,30 @@ let messageKey: string | undefined
 let seenRun: string | undefined
 let answerAttempt: { decisionId: string; optionId: string; key: string } | undefined
 
-watch(() => details.value?.decision?.decision_id, async (id) => {
-  if (id) {
-    await nextTick()
-    decisionCard.value?.scrollIntoView({ block: 'nearest' })
+function updateScrollPosition() {
+  const page = document.scrollingElement
+  if (page && !loading.value && latestTurn.value) {
+    followingLatest.value = page.scrollHeight - page.scrollTop - page.clientHeight <= 48
   }
-}, { flush: 'post' })
+}
+
+function jumpToLatest() {
+  if (loading.value || !latestTurn.value) return
+  followingLatest.value = true
+  const page = document.scrollingElement
+  if (page) window.scrollTo(0, page.scrollHeight)
+}
 
 watch(
+  [
+    loading,
+    () => latestTurn.value?.run_id,
+    () => latestTurn.value?.reply,
+    () => latestTurn.value?.state,
+    () => details.value?.decision?.decision_id,
+  ],
   () => {
-    const latest = turns.value.at(-1)
-    return latest ? [latest.run_id, latest.instruction, latest.reply, latest.state] : null
-  },
-  async (latest) => {
-    if (!latest) return
-    await nextTick()
-    turnList.value?.lastElementChild?.scrollIntoView({ block: 'end' })
+    if (followingLatest.value) jumpToLatest()
   },
   { flush: 'post' },
 )
@@ -234,6 +242,7 @@ function send() {
     messageKey ??= crypto.randomUUID()
     const accepted = await post(`${detailsPath()}/messages`, { text: message }, messageKey)
     if (!alive) return
+    followingLatest.value = true
     if (!turns.value.some((turn) => turn.run_id === accepted.run_id)) {
       turns.value = [...turns.value, {
         run_id: accepted.run_id,
@@ -272,9 +281,16 @@ function loadOlder() {
     if (older.value === null) return
     const result = await readApi<Details>(`${detailsPath()}?offset=${older.value}`)
     if (!alive) return
+    const previousFirst = turnList.value?.firstElementChild
+    const previousTop = previousFirst?.getBoundingClientRect().top
     const displayed = new Set(turns.value.map((turn) => turn.run_id))
     turns.value = [...result.turns.filter((turn) => !displayed.has(turn.run_id)), ...turns.value]
     older.value = result.next_offset
+    await nextTick()
+    if (previousFirst && previousTop !== undefined) {
+      window.scrollBy(0, previousFirst.getBoundingClientRect().top - previousTop)
+    }
+    updateScrollPosition()
   })
 }
 
@@ -310,6 +326,8 @@ onMounted(() => {
   void initialize()
   if (props.sessionId) {
     document.addEventListener('visibilitychange', refreshVisible)
+    window.addEventListener('scroll', updateScrollPosition, { passive: true })
+    window.addEventListener('resize', updateScrollPosition)
     timer = window.setInterval(() => {
       if (turnPending.value) refreshVisible()
     }, 4000)
@@ -319,6 +337,8 @@ onMounted(() => {
 onUnmounted(() => {
   alive = false
   document.removeEventListener('visibilitychange', refreshVisible)
+  window.removeEventListener('scroll', updateScrollPosition)
+  window.removeEventListener('resize', updateScrollPosition)
   window.clearInterval(timer)
 })
 </script>
@@ -404,7 +424,7 @@ onUnmounted(() => {
             <p v-else class="task-status">{{ turn.state === 'queued' ? 'Queued on your Mac' : turn.state === 'starting' ? 'Preparing worktree and sandbox' : turn.state === 'active' ? 'Working in the isolated task sandbox' : statusLabel(turn.state) }}</p>
           </li>
         </ol>
-        <section v-if="!details.closed && details.decision?.options" ref="decisionCard" class="session-decision" aria-labelledby="decision-heading">
+        <section v-if="!details.closed && details.decision?.options" class="session-decision" aria-labelledby="decision-heading">
           <h3 id="decision-heading">
             {{ details.decision.kind === 'worktree_write' ? 'Permission required' : 'Decision required' }}
           </h3>
@@ -454,6 +474,10 @@ onUnmounted(() => {
         </template>
       </div>
     </template>
+    <button v-if="!loading && latestTurn && !followingLatest" type="button" class="jump-to-latest"
+      aria-label="Jump to latest message" @click="jumpToLatest">
+      <span aria-hidden="true">↓</span>
+    </button>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <button v-if="error && !details && !loading" class="secondary-button" type="button" @click="initialize">Try again</button>
   </section>
