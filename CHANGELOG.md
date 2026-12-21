@@ -67,5 +67,6 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Security
 
+- **2026-12-21** Keep Git metadata and repository history out of offline review containers.
 - **2026-12-17** Scoped Codex run storage and network resources and enforced read-only worktree access through Docker mounts.
 - **2026-12-17** Documented model locality and outbound network controls for sensitive repositories.

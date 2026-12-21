@@ -960,15 +960,21 @@ class Controller:
 
             check_results: list[dict[str, Any]] = []
             errors: list[str] = []
+            use_docker = self.execute_sandbox is default_sandbox_executor
+            readonly_workspace: Path | None = None
             for idx, check in enumerate(runnable_checks):
                 started_at = utc_now()
                 cmd = list(check["command"])
                 try:
-                    if self.execute_sandbox is default_sandbox_executor:
-                        result = default_sandbox_executor(str(frozen_dir), cmd, readonly=True)
+                    check_workspace = readonly_workspace or scratch_dir / f"check-{idx}"
+                    if readonly_workspace is None:
+                        shutil.copytree(
+                            frozen_dir, check_workspace, symlinks=True, ignore=shutil.ignore_patterns(".git")
+                        )
+                    if use_docker:
+                        readonly_workspace = check_workspace
+                        result = default_sandbox_executor(str(check_workspace), cmd, review_snapshot=True)
                     else:
-                        check_workspace = scratch_dir / f"check-{idx}"
-                        shutil.copytree(frozen_dir, check_workspace, symlinks=True)
                         result = self.execute_sandbox(str(check_workspace), cmd)
                     exit_code: int | None = int(result.get("exitCode", 1))
                     output = str(result.get("output", ""))[:MAX_OUTPUT_CHARS]

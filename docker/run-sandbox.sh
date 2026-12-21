@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-  echo "Usage: $0 /absolute/path/to/worktree [--readonly] -- command [args...]" >&2
+  echo "Usage: $0 /absolute/path/to/workspace [--readonly|--review-snapshot] -- command [args...]" >&2
   exit 64
 }
 
@@ -10,20 +10,33 @@ usage() {
 worktree=$1
 shift
 readonly_workspace=${AGENT_SANDBOX_READONLY:-0}
-if [ "${1:-}" = "--readonly" ]; then
-  readonly_workspace=1
-  shift
-fi
+review_snapshot=0
+case "${1:-}" in
+  --readonly)
+    readonly_workspace=1
+    shift
+    ;;
+  --review-snapshot)
+    readonly_workspace=1
+    review_snapshot=1
+    shift
+    ;;
+esac
 [ "${1:-}" = "--" ] || usage
 shift
 [ "$#" -ge 1 ] || usage
 
-[ -d "$worktree" ] || { echo "Worktree does not exist: $worktree" >&2; exit 66; }
+[ -d "$worktree" ] || { echo "Workspace does not exist: $worktree" >&2; exit 66; }
 worktree=$(cd "$worktree" && pwd -P)
-git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
+if [ "$review_snapshot" = "1" ]; then
+  if [ -e "$worktree/.git" ] || [ -L "$worktree/.git" ]; then
+    echo "Refusing to mount a review snapshot containing Git metadata." >&2
+    exit 65
+  fi
+elif ! git -C "$worktree" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   echo "Refusing to mount a directory that is not a Git worktree." >&2
   exit 65
-}
+fi
 
 image=${AGENT_SANDBOX_IMAGE:-agent-control-sandbox:local}
 memory=${AGENT_SANDBOX_MEMORY:-2g}

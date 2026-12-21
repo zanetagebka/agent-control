@@ -360,6 +360,7 @@ class ReviewSnapshotTests(unittest.TestCase):
         seen_contents: list[str] = []
 
         def check_frozen_copy(workspace: str, _command: list[str]) -> dict[str, object]:
+            self.assertFalse((Path(workspace) / ".git").exists())
             live_readme = live_wt_holder[0] / "README.md"
             original = live_readme.read_text(encoding="utf-8")
             # Edit live worktree mid-check and then revert it before returning.
@@ -388,6 +389,53 @@ class ReviewSnapshotTests(unittest.TestCase):
         self.assertIn("# Frozen version", snap["diff"])
         self.assertFalse((wt / "check-scratch.txt").exists())
         self.assertFalse(controller.inspect_review(task["id"])["evaluation"]["stale"])
+
+    def test_docker_review_mounts_task_files_without_git_metadata(self) -> None:
+        repo = self.make_repository()
+        controller = Controller(self.make_tempdir("review-ctrl-"))
+        controller.setup_project(repo, test_command="python3 -m unittest")
+        task = controller.start_task("Verify the Docker review mount")
+        worktree = Path(task["worktree"])
+        (worktree / "new.txt").write_text("New task content\n")
+
+        fake_bin = self.make_tempdir("review-bin-")
+        docker = fake_bin / "docker"
+        docker.write_text(
+            """#!/bin/sh
+set -eu
+mounts=0
+for arg in "$@"; do
+  case "$arg" in
+    type=bind,source=*,target=/workspace,readonly)
+      mounts=$((mounts + 1))
+      source=${arg#type=bind,source=}
+      source=${source%,target=/workspace,readonly}
+      test -f "$source/.gitignore"
+      test "$(cat "$source/new.txt")" = "New task content"
+      test -z "$(find "$source" -name .git -print)"
+      ;;
+    type=bind,*) exit 1 ;;
+  esac
+done
+test "$mounts" -eq 1
+echo "Mounted task files only"
+""",
+            encoding="utf-8",
+        )
+        docker.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}"}):
+            snapshot = controller.review(task["id"])["review"]
+            rejected = subprocess.run(
+                ["sh", str(Path(__file__).resolve().parents[1] / "docker" / "run-sandbox.sh"),
+                 str(worktree), "--review-snapshot", "--", "python3", "--version"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(snapshot["verification"], "passed", snapshot["checks"])
+        self.assertEqual(snapshot["checks"][0]["output"].strip(), "Mounted task files only")
+        self.assertEqual(rejected.returncode, 65)
+        self.assertIn("review snapshot containing Git metadata", rejected.stderr)
 
     def test_quick_ok_and_accept_and_merge_refuse_merge_after_post_check_edit(self) -> None:
         controller, _ = self.make_controller()
