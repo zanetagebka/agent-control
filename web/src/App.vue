@@ -3,11 +3,12 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import AddProjectView from './AddProjectView.vue'
 import AgentsView from './AgentsView.vue'
-import ConversationSessions from './ConversationSessions.vue'
 import { useInboxCount } from './inbox-count'
 import InboxView from './InboxView.vue'
 import ProjectsView from './ProjectsView.vue'
 import { useSession } from './session'
+import SessionDetailView from './SessionDetailView.vue'
+import SessionsListView from './SessionsListView.vue'
 import { useVisiblePolling } from './use-visible-polling'
 
 const screens = {
@@ -198,7 +199,8 @@ onUnmounted(() => {
         <AddProjectView v-else-if="addingProject" />
         <ProjectsView v-else-if="screen === 'projects'" :key="projectId" :project-id="projectId" :task-id="taskId" />
         <AgentsView v-else-if="screen === 'agents'" />
-        <ConversationSessions v-else-if="screen === 'sessions'" :key="conversationId" :session-id="conversationId" />
+        <SessionDetailView v-else-if="screen === 'sessions' && conversationId" :key="conversationId" :session-id="conversationId" />
+        <SessionsListView v-else-if="screen === 'sessions'" />
         <InboxView v-else />
       </template>
     </main>
