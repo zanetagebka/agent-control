@@ -13,24 +13,34 @@ const session = useSession()
 const props = defineProps<{ projectId: string }>()
 const connection = ref<Connection>()
 const supported = ref(true)
-const busy = ref(false)
+const mutating = ref(false)
 const error = ref('')
 const copied = ref(false)
 const privateProject = ref(false)
 let timer: number | undefined
+let alive = true
+let activePollVersion = 0
+let requestVersion = 0
+let readController: AbortController | undefined
 
-async function update(method: 'GET' | 'POST' | 'DELETE' = 'GET') {
-  if (busy.value) return
-  busy.value = true
-  if (method !== 'GET') error.value = ''
+function connectionPath() {
+  return `projects/${encodeURIComponent(props.projectId)}/codex-connection`
+}
+
+function abortRead() {
+  readController?.abort()
+  readController = undefined
+}
+
+async function loadStatus() {
+  if (!alive || mutating.value || activePollVersion !== 0) return
+  const version = ++requestVersion
+  const controller = new AbortController()
+  readController = controller
+  activePollVersion = version
   try {
-    const response = await request(`projects/${encodeURIComponent(props.projectId)}/codex-connection`, {
-      method,
-      ...(method === 'POST' && {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ private_project: privateProject.value }),
-      }),
-    }, 35_000)
+    const response = await request(connectionPath(), { method: 'GET', signal: controller.signal }, 35_000)
+    if (!alive || version !== requestVersion) return
     if (response.status === 401) void session.synchronize()
     if (response.status === 404) {
       supported.value = false
@@ -38,23 +48,70 @@ async function update(method: 'GET' | 'POST' | 'DELETE' = 'GET') {
     }
     if (!response.ok) {
       const failure = await response.json().catch(() => undefined)
+      if (!alive || version !== requestVersion) return
+      throw new Error(failure?.error?.message ?? 'Could not reach the Codex connection.')
+    }
+    const result = await response.json().catch(() => undefined) as Connection | undefined
+    if (!alive || version !== requestVersion) return
+    if (!result) throw new Error('Could not reach the Codex connection.')
+    if (result.challenge?.code !== connection.value?.challenge?.code) copied.value = false
+    connection.value = result
+    error.value = result.error ?? ''
+  } catch (failure) {
+    if (!alive || version !== requestVersion) return
+    error.value = failure instanceof Error ? failure.message : 'Could not reach the Mac.'
+  } finally {
+    if (readController === controller) readController = undefined
+    if (activePollVersion === version) activePollVersion = 0
+  }
+}
+
+async function runAction(method: 'POST' | 'DELETE') {
+  if (!alive || mutating.value) return
+  const version = ++requestVersion
+  activePollVersion = 0
+  abortRead()
+  mutating.value = true
+  error.value = ''
+  let shouldRefresh = false
+  try {
+    const response = await request(connectionPath(), {
+      method,
+      ...(method === 'POST' && {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ private_project: privateProject.value }),
+      }),
+    }, 35_000)
+    if (!alive || version !== requestVersion) return
+    if (response.status === 401) void session.synchronize()
+    if (response.status === 404) {
+      supported.value = false
+      return
+    }
+    if (!response.ok) {
+      const failure = await response.json().catch(() => undefined)
+      if (!alive || version !== requestVersion) return
       throw new Error(failure?.error?.message ?? 'Could not reach the Codex connection.')
     }
     if (method === 'DELETE') {
       copied.value = false
       connection.value = undefined
+      shouldRefresh = true
     } else {
-      const result = await response.json() as Connection
+      const result = await response.json().catch(() => undefined) as Connection | undefined
+      if (!alive || version !== requestVersion) return
+      if (!result) throw new Error('Could not reach the Codex connection.')
       if (result.challenge?.code !== connection.value?.challenge?.code) copied.value = false
       connection.value = result
       error.value = result.error ?? ''
     }
   } catch (failure) {
+    if (!alive || version !== requestVersion) return
     error.value = failure instanceof Error ? failure.message : 'Could not reach the Mac.'
   } finally {
-    busy.value = false
+    mutating.value = false
   }
-  if (method === 'DELETE' && !connection.value) void update()
+  if (shouldRefresh && alive) void loadStatus()
 }
 
 async function copyCode() {
@@ -69,12 +126,23 @@ async function copyCode() {
 }
 
 onMounted(() => {
-  void update()
+  void loadStatus()
   timer = window.setInterval(() => {
-    if (connection.value?.status === 'connecting' && document.visibilityState === 'visible') void update()
+    if (
+      alive && !mutating.value && connection.value?.status === 'connecting'
+      && document.visibilityState === 'visible'
+    ) {
+      void loadStatus()
+    }
   }, 2500)
 })
-onBeforeUnmount(() => window.clearInterval(timer))
+
+onBeforeUnmount(() => {
+  alive = false
+  requestVersion++
+  abortRead()
+  window.clearInterval(timer)
+})
 </script>
 
 <template>
@@ -92,19 +160,19 @@ onBeforeUnmount(() => window.clearInterval(timer))
         </div>
       </template>
       <p v-else>Sign-in is in progress.</p>
-      <button type="button" class="secondary-button" :disabled="busy" @click="update('DELETE')">Cancel sign-in</button>
+      <button type="button" class="secondary-button" :disabled="mutating" @click="runAction('DELETE')">Cancel sign-in</button>
     </template>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <label v-if="connection?.status !== 'connecting'" class="remember-session">
-      <input v-model="privateProject" type="checkbox" :disabled="busy">
+      <input v-model="privateProject" type="checkbox" :disabled="mutating">
       This is a trusted private repository.
     </label>
     <button
       v-if="connection?.status !== 'connecting'"
-      type="button" class="primary-button" :disabled="busy || !privateProject"
-      @click="update('POST')"
+      type="button" class="primary-button" :disabled="mutating || !privateProject"
+      @click="runAction('POST')"
     >
-      {{ busy ? 'Checking Codex…' : connection?.status === 'connected' ? 'Reconnect Codex' : 'Connect Codex' }}
+      {{ mutating ? 'Checking Codex…' : connection?.status === 'connected' ? 'Reconnect Codex' : 'Connect Codex' }}
     </button>
   </section>
 </template>
