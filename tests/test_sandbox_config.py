@@ -37,8 +37,11 @@ class SandboxConfigTests(unittest.TestCase):
             "--memory",
             "--cpus",
             "--user",
-            "--tmpfs /tmp:rw,noexec,nosuid,nodev",
+            '--tmpfs /tmp:rw,noexec,nosuid,nodev',
             '--mount "type=bind,source=$worktree,target=/workspace"',
+            '--mount "type=bind,source=$worktree,target=/workspace,readonly"',
+            "--env TMPDIR=/tmp",
+            "--env PYTHONDONTWRITEBYTECODE=1",
         ):
             self.assertIn(required, runner)
         self.assertNotIn("--privileged", runner)

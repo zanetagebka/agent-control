@@ -85,10 +85,13 @@ def build_agent_invocation(
     }
 
 
-def default_sandbox_executor(worktree: str, command: list[str]) -> dict[str, Any]:
+def default_sandbox_executor(
+    worktree: str, command: list[str], *, readonly: bool = False
+) -> dict[str, Any]:
     runner = project_root() / "docker" / "run-sandbox.sh"
+    runner_args = ["--readonly"] if readonly else []
     completed = subprocess.run(
-        ["sh", str(runner), worktree, "--", *command],
+        ["sh", str(runner), worktree, *runner_args, "--", *command],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

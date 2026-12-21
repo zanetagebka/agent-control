@@ -8,6 +8,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Added
 
+- **2026-12-21** Added immutable task review snapshots to the CLI and the authenticated read API, including new files, offline check results, and staleness.
+
 - **2026-12-21** Added closing, reopening and deleting project sessions from the phone.
 
 - **2026-12-21** Added worktree write requests in Codex sessions, with an explicit restart after permission changes.
@@ -55,6 +57,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 - **2026-12-17** Standardized application text and agent instructions in English.
 
 ### Fixed
+
+- **2026-12-21** Require all configured offline checks for the current review, keep review versions stable across Git diff settings, and merge the verified Git tree.
 
 - **2026-12-18** Fixed repeated Git path errors when Codex starts in a managed worktree sandbox.
 - **2026-12-18** Named task branches from their descriptions and preserved existing branches on name collisions.

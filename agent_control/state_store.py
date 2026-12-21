@@ -13,10 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from .paths import ensure_inside
+from .review import REVIEW_SNAPSHOT_ID_RE
 
 STATE_FILE = "state.json"
 STATE_LOCK_FILE = "state.lock"
 RUNS_DIR = "runs"
+REVIEWS_DIR = "reviews"
 
 
 class JsonStore:
@@ -86,9 +88,50 @@ class StateStore(JsonStore):
 
     def init(self) -> None:
         ensure_inside(self.root, RUNS_DIR).mkdir(parents=True, exist_ok=True)
+        ensure_inside(self.root, REVIEWS_DIR).mkdir(parents=True, exist_ok=True)
         super().init()
 
     def append_log(self, task_id: str, line: str) -> None:
         log_path = ensure_inside(self.root, RUNS_DIR, f"{task_id}.log")
         with log_path.open("a", encoding="utf-8") as handle:
             handle.write(f"{line}\n")
+
+    def _review_snapshot_path(self, task_id: str, snapshot_id: str) -> Path:
+        if not REVIEW_SNAPSHOT_ID_RE.fullmatch(snapshot_id):
+            raise ValueError(f"Invalid review snapshot ID: {snapshot_id}")
+        return ensure_inside(self.root, REVIEWS_DIR, task_id, f"{snapshot_id}.json")
+
+    def save_review_snapshot(self, task_id: str, snapshot_id: str, snapshot: dict[str, Any]) -> Path:
+        """Persist a write-once immutable review snapshot artifact."""
+        target = self._review_snapshot_path(task_id, snapshot_id)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        contents = f"{json.dumps(snapshot, indent=2, ensure_ascii=False)}\n"
+        temp = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, prefix=".review-", delete=False
+        )
+        try:
+            with temp:
+                temp.write(contents)
+            try:
+                os.link(temp.name, target)
+            except FileExistsError:
+                raise RuntimeError(f"Review snapshot {snapshot_id} already exists and is immutable.") from None
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+        return target
+
+    def load_review_snapshot(self, task_id: str, snapshot_id: str) -> dict[str, Any]:
+        """Read a previously persisted immutable review snapshot."""
+        try:
+            target = self._review_snapshot_path(task_id, snapshot_id)
+        except ValueError as error:
+            raise KeyError(snapshot_id) from error
+        if not target.is_file():
+            raise KeyError(snapshot_id)
+        return json.loads(target.read_text(encoding="utf-8"))
+
+    def list_review_snapshots(self, task_id: str) -> list[str]:
+        directory = ensure_inside(self.root, REVIEWS_DIR, task_id)
+        if not directory.is_dir():
+            return []
+        return sorted(path.stem for path in directory.glob("rev-*.json") if path.is_file())

@@ -16,6 +16,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .paths import controller_home, project_root
 from .project_folders import ProjectFolders
 from .projects import ProjectRegistry
+from .review import format_review_api_payload
 from .runners import MANAGED_AGENT_ADAPTER
 from .web_agents import agent_routes
 from .web_codex_login import ProjectCodexConnections, codex_login_routes
@@ -57,12 +58,15 @@ def _task_view(project_id: str, task: dict, run_id: str | None, *, can_enqueue: 
     status = task["status"]
     if status == "queued" and run_id is None and task.get("savedWithoutRun"):
         status = "saved"
+    review = task.get("review")
+    review_version = review.get("reviewVersion") if isinstance(review, dict) else None
     return {
         "task_id": f"{project_id}:{task['id']}",
         "project_id": project_id,
         "description": task["description"],
         "status": status,
         "run_id": run_id,
+        "review_version": review_version,
         "updated_at": task["updatedAt"],
         "can_manage": can_enqueue,
         "can_start": (
@@ -262,6 +266,38 @@ def create_app(
         if "submissionFingerprint" in task and not task.get("savedWithoutRun") and task["id"] not in current_runs:
             raise _failure(404, "task_not_found", "Task not found")
         return _task_view(project_id, task, current_runs.get(task["id"]), can_enqueue=can_enqueue)
+
+    @protected.get("/tasks/{task_id}/review")
+    def task_review(task_id: str, snapshot_id: str | None = Query(default=None, max_length=64)):
+        project_id, _, local_id = task_id.partition(":")
+        if not project_id or not local_id:
+            raise _failure(404, "task_not_found", "Task not found")
+        try:
+            project = registry.get_approved(project_id, folders) if folders is not None else registry.get(project_id)
+        except KeyError:
+            raise _failure(404, "task_not_found", "Task not found") from None
+        except (OSError, ValueError):
+            raise _failure(
+                409,
+                "project_unavailable",
+                "The project is outside the approved folder or unavailable.",
+            ) from None
+        try:
+            task = project.get(local_id)
+        except (KeyError, ValueError):
+            raise _failure(404, "task_not_found", "Task not found") from None
+        if task["id"] != local_id or task["status"] == "deleted":
+            raise _failure(404, "task_not_found", "Task not found")
+        current_runs = runs.latest_task_runs(project_id, [task["id"]]) if runs else {}
+        if "submissionFingerprint" in task and not task.get("savedWithoutRun") and task["id"] not in current_runs:
+            raise _failure(404, "task_not_found", "Task not found")
+        try:
+            inspected = project.inspect_review(task["id"], snapshot_id=snapshot_id)
+        except KeyError:
+            raise _failure(404, "review_not_found", "Review snapshot not found") from None
+        if inspected is None:
+            raise _failure(404, "review_not_found", "No review snapshot is available for this task yet")
+        return format_review_api_payload(project_id, task["id"], inspected["snapshot"], inspected["evaluation"])
 
     @protected.get("/runs/{run_id}")
     def run_details(run_id: str):

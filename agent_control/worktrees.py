@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .paths import ensure_inside
+from .review import capture_worktree_review
 
 PROJECT_SANDBOX_DIR = ".agent-sandbox"
 WORKTREES_DIR = "worktrees"
@@ -120,13 +121,8 @@ def create_task_worktree(repository: str, task_id: str, description: str) -> tup
 
 
 def review_snapshot(worktree: str, base_commit: str | None) -> dict[str, Any]:
-    """Capture the task diff without modifying its worktree."""
-    return {
-        "baseCommit": base_commit,
-        "status": run_git(worktree, ["status", "--short"]),
-        "stat": run_git(worktree, ["diff", "--no-ext-diff", "--stat", base_commit]) if base_commit else "",
-        "diff": run_git(worktree, ["diff", "--no-ext-diff", "--binary", base_commit]) if base_commit else "",
-    }
+    """Capture the task diff, files, and canonical version without modifying its worktree."""
+    return capture_worktree_review(worktree, base_commit)
 
 
 def commit_if_dirty(worktree: str, message: str) -> bool:
@@ -145,10 +141,20 @@ def rebase_onto_main(worktree: str) -> bool:
     return False
 
 
-def merge_task_worktree(
-    repository: str, worktree: str, branch: str, base_commit: str, commit_message: str
+def merge_reviewed_tree(
+    repository: str, workspace: Path, tree: str, task_head: str, base_commit: str, message: str
 ) -> str:
-    """Fast-forward main from the reviewed base, returning the merged commit."""
+    """Import the verified tree as a commit and fast-forward main to that exact commit."""
+    if tree == run_git(workspace, ["rev-parse", f"{task_head}^{{tree}}"]):
+        commit = task_head
+    else:
+        config_dir = run_git(repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        commit = run_git(workspace, [
+            "-c", f"include.path={Path(config_dir) / 'config'}",
+            "commit-tree", tree, "-p", task_head, "-m", message,
+        ])
+        run_git(repository, ["fetch", "--no-tags", "--no-write-fetch-head", str(workspace), commit])
+
     target_branch = run_git(repository, ["branch", "--show-current"])
     if target_branch != "main":
         raise RuntimeError(f"Refusing to merge: checked-out branch is {target_branch}, not main.")
@@ -156,11 +162,9 @@ def merge_task_worktree(
         raise RuntimeError("Refusing to merge: main changed after this task started. Rebase or start a new task.")
     if run_git(repository, ["status", "--porcelain"]).strip():
         raise RuntimeError("Refusing to merge into a dirty main worktree.")
-    committed = commit_if_dirty(worktree, commit_message)
-    commit = run_git(worktree, ["rev-parse", "HEAD"])
-    if not committed and commit == base_commit:
+    if commit == base_commit:
         raise RuntimeError("Refusing to merge: the task has no changes to commit.")
-    run_git(repository, ["merge", "--ff-only", branch])
+    run_git(repository, ["merge", "--ff-only", commit])
     return commit
 
 

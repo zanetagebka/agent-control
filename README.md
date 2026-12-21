@@ -43,7 +43,7 @@ Host Machine (macOS / Linux)
 4. **Localhost-only, no-egress preview (`docker/run-preview.sh` + `docker/preview_server.py`):**
    Static builds (`<worktree>/dist` by default) are served read-only by a Python HTTP server inside a read-only container with outbound NAT disabled. The preview listens on `127.0.0.1:4173` by default. Give it a separate hostname from the panel when making both available through private Tailscale Serve.
 5. **Guarded human merge & automatic cleanup (`agc ok` / `agc drop` / `agc clean`):**
-   When you explicitly run `agc ok`, the controller runs the offline Docker check and checks the branch, working tree, and base commit before fast-forwarding `main`. After a successful merge it removes the task worktree, branch, and preview resources. The workflow ends at the local merge.
+   When you explicitly run `agc ok`, the controller verifies the current review and runs the configured offline Docker checks on a read-only copy if review is still pending. Reviews record skipped checks when none are enabled. The controller checks the branch, working tree, and base commit before fast-forwarding `main` to the verified commit. After a successful merge it normally removes the task worktree, branch, and preview resources. If it detects an edit during the merge, it keeps the task worktree.
 6. **Locked phone terminal (`agc shell` / `agc-shell`):**
    Replacing raw `zsh` in your Herdr mobile pane (`exec agc shell` or `default_shell = "~/.local/bin/agc-shell"`) pins the terminal session to the attached repository and disables `cd`, shell commands (`ls`, `rm`, `/bin/zsh`), repository switching (`repo`), and `--` raw flag injection.
 
@@ -63,6 +63,8 @@ Requesting changes (`agc fix ...` or `changes` + `resume`) keeps the exact same 
 ## Phone app
 
 The web app supports owner sign-in, project registration, task submission, task and run inspection, and per-agent permissions. Use the CLI to run verification checks and approve merges.
+
+Run `agc review TASK_ID` on the Mac to create a snapshot. To inspect it in Safari, sign into the panel and open `/api/v1/tasks/PROJECT_ID:TASK_ID/review` on the same host. The response includes `review_version`, the diff and new files, offline check results, and `can_accept`. An edit after review marks the snapshot stale. Find the project ID with `agc projects`.
 
 ### Home
 
@@ -352,7 +354,7 @@ On first use, sign in to the isolated Docker session volume. When controlling th
 | `agc fix [--agent agy\|codex] [--port 4173] [--no-preview] <note...>` | Continue work in the active task's worktree and refresh diff + preview. |
 | `agc preview [task-id] [--port 4173]` | Serve `<worktree>/dist` read-only on `127.0.0.1:<port>`. |
 | `agc diff [task-id]` | Print `git status` and unified diff against the task's `baseCommit`. |
-| `agc ok [task-id]` | Run offline Docker check, fast-forward merge into clean `main`, and clean up the worktree, branch, and Docker containers. |
+| `agc ok [task-id]` | Verify or create the review, fast-forward clean `main` to the verified commit, and clean up the task resources. Run `agc review [task-id]` to refresh a stale or failed review. |
 | `agc drop [task-id]` | Reject the task (`main` untouched) and clean up its worktree, branch, and Docker preview container. |
 | `agc clean` | Sweep any leftover worktrees, branches, and Docker containers from previously finished tasks. |
 | `agc shell [--repo PATH] [--keep-open]` | Launch a locked REPL pinned to the attached repository (`cd` and raw shell commands disabled). |
@@ -382,6 +384,8 @@ agc approve task-0001
 agc reject task-0001
 agc list
 ```
+
+`agc review` runs the enabled offline checks configured for the project. An explicit `agc sandbox TASK_ID -- COMMAND` includes the requested command alongside the configured checks. Both commands verify a copy of the task worktree.
 
 Controller state and task logs are stored under `<agent-control-checkout>/.agent-control/` by default. Set `AGENT_CONTROL_HOME` to use another directory.
 

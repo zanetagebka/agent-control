@@ -156,6 +156,150 @@ class WebReadApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/tasks/task-0001").status_code, 404)
         self.assertEqual(self.client.post(f"/api/v1/projects/{projects[0]['project_id']}/tasks").status_code, 405)
 
+    def test_review_snapshot_api_exposes_version_new_files_checks_and_staleness_without_host_paths(self) -> None:
+        project_id = self.project_ids["project-a"]
+        registry = ProjectRegistry(self.state)
+        controller = registry.get(project_id)
+        repo = Path(controller.load()["repository"])
+        (repo / "README.md").write_text("# Project A\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=Web Test", "-c", "user.email=web@example.invalid",
+             "commit", "-qm", "Initial commit"],
+            check=True,
+        )
+        controller.setup_project(test_command="python3 -m unittest")
+        controller.execute_sandbox = lambda _wt, _cmd: {"exitCode": 0, "output": "Ran 1 test\nOK"}
+        task = controller.start_task("Review me from mobile")
+        task_api_id = f"{project_id}:{task['id']}"
+        review_path = f"/api/v1/tasks/{task_api_id}/review"
+
+        self.assertEqual(self.client.get(review_path).status_code, 401)
+        login = self.client.post("/api/v1/session", json={"password": PASSWORD}, headers={"Origin": ORIGIN})
+        self.assertEqual(login.status_code, 200)
+
+        before = self.client.get(f"/api/v1/tasks/{task_api_id}").json()
+        self.assertIsNone(before["review_version"])
+        missing = self.client.get(review_path)
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json()["error"]["code"], "review_not_found")
+
+        wt = Path(task["worktree"])
+        (wt / "README.md").write_text("# Project A updated\n", encoding="utf-8")
+        (wt / "new_feature.py").write_text("VALUE = 42\n", encoding="utf-8")
+        reviewed = controller.review(task["id"])
+        first_snapshot_id = reviewed["review"]["snapshotId"]
+        first_version = reviewed["review"]["reviewVersion"]
+
+        task_after = self.client.get(f"/api/v1/tasks/{task_api_id}").json()
+        self.assertEqual(task_after["review_version"], first_version)
+
+        response = self.client.get(review_path)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertNotIn(str(self.state), response.text)
+        self.assertNotIn(str(repo), response.text)
+        payload = response.json()
+        self.assertEqual(payload["task_id"], task_api_id)
+        self.assertEqual(payload["snapshot_id"], first_snapshot_id)
+        self.assertEqual(payload["review_version"], first_version)
+        self.assertEqual(payload["current_review_version"], first_version)
+        self.assertEqual(payload["base_commit"], task["baseCommit"])
+        self.assertFalse(payload["stale"])
+        self.assertIsNone(payload["stale_reason"])
+        self.assertEqual(payload["verification"], "passed")
+        self.assertTrue(payload["can_accept"])
+        self.assertEqual(payload["acceptance_blockers"], [])
+        self.assertEqual(
+            payload["files"],
+            [
+                {"path": "README.md", "change": "modified", "untracked": False},
+                {"path": "new_feature.py", "change": "added", "untracked": True},
+            ],
+        )
+        self.assertIn("+VALUE = 42", payload["diff"])
+        self.assertEqual(len(payload["checks"]), 1)
+        self.assertEqual(payload["checks"][0]["status"], "passed")
+        self.assertEqual(payload["skipped_checks"], [])
+        self.assertEqual(payload["errors"], [])
+
+        # Modifying the worktree immediately marks the snapshot stale on read without running checks.
+        (wt / "new_feature.py").write_text("VALUE = 43\n", encoding="utf-8")
+        stale = self.client.get(review_path)
+        self.assertEqual(stale.status_code, 200)
+        stale_payload = stale.json()
+        self.assertEqual(stale_payload["review_version"], first_version)
+        self.assertNotEqual(stale_payload["current_review_version"], first_version)
+        self.assertTrue(stale_payload["stale"])
+        self.assertEqual(stale_payload["stale_reason"], "worktree_changed")
+        self.assertEqual(stale_payload["verification"], "stale")
+        self.assertEqual(stale_payload["snapshot_verification"], "passed")
+        self.assertFalse(stale_payload["can_accept"])
+
+        # A newer snapshot preserves the older immutable snapshot under its snapshot_id.
+        second = controller.review(task["id"])["review"]
+        archived = self.client.get(review_path, params={"snapshot_id": first_snapshot_id})
+        self.assertEqual(archived.status_code, 200)
+        self.assertEqual(archived.json()["review_version"], first_version)
+        self.assertIn("+VALUE = 42", archived.json()["diff"])
+        self.assertTrue(archived.json()["stale"])
+        latest = self.client.get(review_path).json()
+        self.assertEqual(latest["snapshot_id"], second["snapshotId"])
+        self.assertFalse(latest["stale"])
+        self.assertEqual(self.client.get(review_path, params={"snapshot_id": "../secret"}).status_code, 404)
+
+    def test_review_endpoint_enforces_approved_working_folder_scope(self) -> None:
+        from fastapi.testclient import TestClient
+
+        from agent_control.web import create_app
+
+        base = self.state.parent
+        allowed_dir = base / "approved"
+        outside_dir = base / "restricted"
+        repo_inside = allowed_dir / "repo-inside"
+        repo_outside = outside_dir / "repo-outside"
+        for repo in (repo_inside, repo_outside):
+            repo.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+            (repo / "README.md").write_text("# Repo\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=Scope Test", "-c", "user.email=scope@example.invalid",
+                 "commit", "-qm", "Initial"],
+                check=True,
+            )
+
+        registry = ProjectRegistry(self.state)
+        ctrl_in = registry.attach(repo_inside)
+        ctrl_out = registry.attach(repo_outside)
+        ctrl_in.setup_project(test_command="python3 -m unittest")
+        ctrl_out.setup_project(test_command="python3 -m unittest")
+        ctrl_in.execute_sandbox = lambda _wt, _cmd: {"exitCode": 0, "output": "ok"}
+        ctrl_out.execute_sandbox = lambda _wt, _cmd: {"exitCode": 0, "output": "secret check output"}
+
+        task_in = ctrl_in.start_task("Inside approved folder")
+        task_out = ctrl_out.start_task("Outside approved folder")
+        (Path(task_in["worktree"]) / "inside.txt").write_text("allowed diff\n", encoding="utf-8")
+        (Path(task_out["worktree"]) / "secret.txt").write_text("private diff\n", encoding="utf-8")
+        ctrl_in.review(task_in["id"])
+        ctrl_out.review(task_out["id"])
+
+        app = create_app(self.state, origin=ORIGIN, password_hash=PASSWORD_HASH, working_folder=allowed_dir)
+        with TestClient(app, base_url=ORIGIN) as client:
+            login = client.post("/api/v1/session", json={"password": PASSWORD}, headers={"Origin": ORIGIN})
+            self.assertEqual(login.status_code, 200)
+
+            ok = client.get(f"/api/v1/tasks/{ctrl_in.project_id}:{task_in['id']}/review")
+            self.assertEqual(ok.status_code, 200, ok.text)
+            self.assertIn("allowed diff", ok.json()["diff"])
+
+            blocked = client.get(f"/api/v1/tasks/{ctrl_out.project_id}:{task_out['id']}/review")
+            self.assertEqual(blocked.status_code, 409)
+            self.assertEqual(blocked.json()["error"]["code"], "project_unavailable")
+            self.assertNotIn("private diff", blocked.text)
+            self.assertNotIn("secret check output", blocked.text)
+            self.assertNotIn("secret.txt", blocked.text)
+
     def test_session_mutations_require_the_configured_origin(self) -> None:
         path = "/api/v1/session"
         body = {"password": PASSWORD}

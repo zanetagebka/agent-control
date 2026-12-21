@@ -251,19 +251,20 @@ def execute_command(
                 print(f"✓ [{info['task']['id']}] {info['output']}")
             case "diff":
                 active = controller.active_task(args.task_id)
-                reviewed = controller.review(active["id"])
-                rev = reviewed["review"]
+                preview = controller.preview_diff(active["id"])
+                reviewed = preview["task"]
+                rev = preview["review"]
                 print(f"[{reviewed['id']}] {reviewed['description']} ({reviewed['status']})")
                 if rev["status"]:
                     print(rev["status"])
                 print(rev["diff"] or "(No changes against main)")
             case "ok":
-                print("⏳ Running the offline Docker check and merging…", flush=True)
+                print("⏳ Verifying the review and merging…", flush=True)
                 merged = controller.quick_ok(args.task_id)
                 short_sha = (merged.get("commit") or "")[:7]
-                print(
-                    f"✓ [{merged['id']}] Offline check passed; merged into main ({short_sha}), cleaned worktree and Docker: {merged['description']}"
-                )
+                print(f"✓ [{merged['id']}] Merged the reviewed changes into main ({short_sha}): {merged['description']}")
+                if merged.get("retainWorktree"):
+                    print(f"The worktree changed during merge and was kept at {merged['worktree']}.")
             case "drop":
                 active = controller.active_task(args.task_id)
                 dropped = controller.reject(active["id"])
