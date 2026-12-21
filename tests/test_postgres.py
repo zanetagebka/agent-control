@@ -125,6 +125,58 @@ class PostgresStoreTests(unittest.TestCase):
         self.assertEqual(later_run["permissions_version"], 3)
         self.assertEqual(later_run["permissions_snapshot"], {"worktree_write": False})
 
+    def test_worktree_write_decision_never_updates_agent_or_run_permissions(self) -> None:
+        from agent_control.postgres import IdempotencyConflict
+        from agent_control.postgres_conversations import PostgresConversationStore
+        from agent_control.postgres_decisions import DecisionStale, InvalidDecisionAnswer, PostgresDecisionStore
+
+        sessions = PostgresConversationStore(self.isolated_dsn)
+        decisions = PostgresDecisionStore(self.isolated_dsn)
+        sessions.create("session-a", "project-a")
+        sessions.attach("session-a", "project-a", "task-0001")
+        scope = {
+            "agent_id": "agent-a", "project_id": "project-a", "task_id": "task-0001",
+            "host_id": "mac-a", "instruction": "Update README", "request_scope": "owner:message:session-a",
+        }
+
+        def start(run_id):
+            self.store.enqueue_run(run_id, idempotency_key=run_id, **scope)
+            self.store.claim_next_run("mac-a", "worker-a")
+            self.store.set_claimed_run_state(run_id, "worker-a", "active")
+
+        choices = {"decline": "Continue without write access", "end_turn": "End this turn"}
+        start("read-only")
+        decisions.open_question(
+            "write-request", run_id="read-only", question="Editing README requires write access.",
+            options=choices, kind="worktree_write",
+        )
+        self.assertEqual(sessions.list(["project-a"], attention_only=True)[0]["inbox_reason"], "permission_required")
+        self.assertEqual(sessions.inbox_counts(["project-a"])["action_required_count"], 1)
+        self.assertEqual(decisions.open_for_run("read-only")["kind"], "worktree_write")
+        with self.assertRaises(InvalidDecisionAnswer):
+            decisions.answer("write-request", run_id="read-only", idempotency_key="invalid", option_id="grant")
+        answer = {"run_id": "read-only", "idempotency_key": "owner-answer", "option_id": "end_turn"}
+        first = decisions.answer("write-request", **answer)
+        self.assertEqual(decisions.answer("write-request", **answer), first)
+        with self.assertRaises(IdempotencyConflict):
+            decisions.answer("write-request", **{**answer, "option_id": "decline"})
+        with self.assertRaises(DecisionStale):
+            decisions.answer("write-request", **{**answer, "idempotency_key": "later"})
+        self.assertEqual(self.store.get_agent("agent-a")["permissions"], {})
+        self.assertEqual(sessions.inbox_counts(["project-a"])["action_required_count"], 0)
+
+        self.store.update_permissions("agent-a", 1, {"worktree_write": True}, idempotency_key="settings")
+        self.assertEqual(self.store.get_run("read-only")["permissions_snapshot"], {})
+        self.store.set_claimed_run_state("read-only", "worker-a", "active")
+        self.store.set_claimed_run_state("read-only", "worker-a", "finished")
+        start("writable")
+        self.assertEqual(self.store.get_run("writable")["permissions_snapshot"], {"worktree_write": True})
+        with self.assertRaises(DecisionStale):
+            decisions.open_question(
+                "unneeded-request", run_id="writable", question="Write access?",
+                options=choices, kind="worktree_write",
+            )
+
     def test_permission_requests_replay_across_connections(self) -> None:
         from agent_control.postgres import IdempotencyConflict, PermissionsVersionMismatch, PostgresStore
         from agent_control.postgres_events import PostgresEventStore

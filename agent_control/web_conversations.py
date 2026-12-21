@@ -34,6 +34,7 @@ def conversation_routes(
 ) -> APIRouter:
     from psycopg.errors import UniqueViolation
 
+    from .postgres_agents import PostgresAgentStore
     from .postgres_conversations import PostgresConversationStore
     from .postgres_decisions import DecisionStale, InvalidDecisionAnswer, PostgresDecisionStore
     from .postgres_runs import IdempotencyConflict
@@ -42,6 +43,7 @@ def conversation_routes(
     store = PostgresConversationStore(runs.dsn)
     uploads = PostgresTaskAttachmentStore(runs.dsn)
     decisions = PostgresDecisionStore(runs.dsn)
+    agents = PostgresAgentStore(runs.dsn)
     router = APIRouter()
 
     def key_from(request: Request) -> str:
@@ -176,15 +178,21 @@ def conversation_routes(
         row, project = get_session(session_id)
         task = task_context(project, row["task_id"])
         turns = store.turns(row["project_id"], task["id"], offset=offset) if task else []
+        decision = (
+            decisions.open_for_run(turns[0]["run_id"])
+            if turns and offset == 0 and turns[0]["state"] == "waiting_for_decision" else None
+        )
+        if decision and decision["kind"] == "worktree_write":
+            agent = agents.get_agent(decision["agent_id"])
+            decision["write_enabled_for_next_turn"] = bool(
+                agent and agent["permissions"].get("worktree_write") is True
+            )
         name = Path(project.load()["repository"]).name
         return {
             **view(row, name, task, project),
             "state": turns[0]["state"] if turns and offset == 0 else None,
             "turns": list(reversed(turns[:20])),
-            "decision": (
-                decisions.open_for_run(turns[0]["run_id"])
-                if turns and offset == 0 and turns[0]["state"] == "waiting_for_decision" else None
-            ),
+            "decision": decision,
             "next_offset": offset + 20 if len(turns) > 20 else None,
             "can_send": _can_send(task),
         }

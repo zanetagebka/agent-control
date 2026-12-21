@@ -7,13 +7,14 @@ type Attention = {
   session_id: string
   project_name: string
   task_description: string
-  inbox_reason: 'new_reply' | 'decision_required' | 'failed' | 'outcome_unknown'
+  inbox_reason: 'new_reply' | 'decision_required' | 'permission_required' | 'failed' | 'outcome_unknown'
   updated_at: string
 }
 
 const reasons = {
   new_reply: 'Unread reply',
   decision_required: 'Decision required',
+  permission_required: 'Permission required',
   failed: 'Turn failed',
   outcome_unknown: 'Check the outcome',
 }

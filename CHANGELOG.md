@@ -8,6 +8,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Added
 
+- **2026-12-21** Added worktree write requests in Codex sessions, with an explicit restart after permission changes.
+
 - **2026-12-21** Added an opt-in pilot for answering a Codex choice from its session on the phone.
 
 - **2026-12-18** Added a pending session count to the Inbox tab and clear attention indicators for each waiting thread.

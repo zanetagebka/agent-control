@@ -27,11 +27,15 @@ type Turn = {
   instruction: string
   reply: string | null
   state: string
+  worktree_write?: boolean
 }
 type Decision = {
   decision_id: string
   run_id: string
   question: string
+  kind: 'question' | 'worktree_write'
+  agent_id: string
+  write_enabled_for_next_turn?: boolean
   options: Record<string, string> | null
 }
 type Details = Conversation & {
@@ -52,8 +56,7 @@ const turnList = ref<HTMLOListElement | null>(null)
 const projectId = ref('')
 const taskId = ref('')
 const text = ref('')
-const decisionOption = ref('')
-const decisionCard = ref<HTMLFormElement | null>(null)
+const decisionCard = ref<HTMLElement | null>(null)
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -67,7 +70,11 @@ const currentActivity = computed(() => {
   if (state === 'starting' && !details.value?.worktree_ready) return 'Creating an isolated task worktree.'
   if (state === 'starting') return 'Preparing the agent sandbox.'
   if (state === 'active') return 'Codex is working in the task sandbox.'
-  if (state === 'waiting_for_decision') return 'Codex is waiting for your decision.'
+  if (state === 'waiting_for_decision') {
+    return details.value?.decision?.kind === 'worktree_write'
+      ? 'Codex is waiting for a decision about write access.'
+      : 'Codex is waiting for your decision.'
+  }
   if (state === 'stop_requested') return 'Stopping the current turn.'
   if (state === 'finished') return 'This turn is complete.'
   if (state === 'failed') return 'This turn failed. Open Inbox for the result.'
@@ -80,11 +87,9 @@ let loadingDetails = false
 let createKey: string | undefined
 let messageKey: string | undefined
 let seenRun: string | undefined
-let answerKey: string | undefined
+let answerAttempt: { decisionId: string; optionId: string; key: string } | undefined
 
 watch(() => details.value?.decision?.decision_id, async (id) => {
-  decisionOption.value = ''
-  answerKey = undefined
   if (id) {
     await nextTick()
     decisionCard.value?.scrollIntoView({ block: 'nearest' })
@@ -226,15 +231,17 @@ function send() {
   })
 }
 
-function answerDecision() {
+function answerDecision(optionId: string) {
   return action(async () => {
     const decision = details.value?.decision
-    if (!decision || !decisionOption.value) return
-    answerKey ??= crypto.randomUUID()
+    if (!decision?.options || !Object.hasOwn(decision.options, optionId)) return
+    if (answerAttempt?.decisionId !== decision.decision_id || answerAttempt.optionId !== optionId) {
+      answerAttempt = { decisionId: decision.decision_id, optionId, key: crypto.randomUUID() }
+    }
     await post(`${detailsPath()}/decisions/${encodeURIComponent(decision.decision_id)}/answer`, {
       run_id: decision.run_id,
-      option_id: decisionOption.value,
-    }, answerKey)
+      option_id: optionId,
+    }, answerAttempt.key)
     if (!alive) return
     if (details.value?.decision?.decision_id === decision.decision_id) {
       details.value = { ...details.value, decision: null }
@@ -334,6 +341,9 @@ onUnmounted(() => {
         <strong>{{ currentActivity || 'Ready. Sending a message will start the agent.' }}</strong>
         <p v-if="!details.worktree_ready">The first message creates a separate Git worktree for this task.</p>
         <p v-else-if="details.branch">Task branch {{ details.branch }}</p>
+        <p v-if="turns.at(-1)?.worktree_write !== undefined">
+          Worktree access for this turn: {{ turns.at(-1)?.worktree_write ? 'Read and write' : 'Read-only' }}.
+        </p>
         <p v-if="turnPending">Your next message is available after this turn finishes.</p>
       </section>
       <div v-if="details.preview_url || details.can_preview" class="session-preview">
@@ -368,16 +378,28 @@ onUnmounted(() => {
             <p v-else class="task-status">{{ turn.state === 'queued' ? 'Queued on your Mac' : turn.state === 'starting' ? 'Preparing worktree and sandbox' : turn.state === 'active' ? 'Working in the isolated task sandbox' : statusLabel(turn.state) }}</p>
           </li>
         </ol>
-        <form v-if="details.decision?.options" ref="decisionCard" class="new-task-form" @submit.prevent="answerDecision">
-          <h3>Decision required</h3>
-          <label for="decision-option">{{ details.decision.question }}</label>
-          <select id="decision-option" v-model="decisionOption" required :disabled="busy" @change="answerKey = undefined">
-            <option value="" disabled>Choose an answer</option>
-            <option v-for="(label, value) in details.decision.options" :key="value" :value="value">{{ label }}</option>
-          </select>
+        <section v-if="details.decision?.options" ref="decisionCard" class="session-decision" aria-labelledby="decision-heading">
+          <h3 id="decision-heading">
+            {{ details.decision.kind === 'worktree_write' ? 'Permission required' : 'Decision required' }}
+          </h3>
+          <strong v-if="details.decision.kind === 'worktree_write'">Worktree write access</strong>
+          <p>{{ details.decision.question }}</p>
+          <template v-if="details.decision.kind === 'worktree_write'">
+            <p v-if="details.decision.write_enabled_for_next_turn" role="status">
+              Worktree write access is enabled for new turns. End this read-only turn and send a new message to use it.
+            </p>
+            <p v-else>
+              This turn stays read-only. To allow edits, enable worktree write access for
+              {{ details.decision.agent_id }} in <a href="#agents">Agents and permissions</a>, end this turn,
+              then send a new message.
+            </p>
+          </template>
+          <div class="decision-options">
+            <button v-for="(label, value) in details.decision.options" :key="value"
+              class="secondary-button" type="button" :disabled="busy" @click="answerDecision(value)">{{ label }}</button>
+          </div>
           <p>Without an answer, this turn ends after 15 minutes or when its time limit is reached.</p>
-          <button class="primary-button" type="submit" :disabled="busy || !decisionOption">Send answer</button>
-        </form>
+        </section>
         <form v-if="details.can_send" class="new-task-form" @submit.prevent="send">
           <label for="session-message">Message</label>
           <textarea id="session-message" v-model="text" rows="4" maxlength="4000" required :disabled="busy"

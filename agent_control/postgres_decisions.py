@@ -23,9 +23,12 @@ class PostgresDecisionStore:
         self.dsn = dsn
 
     def open_question(
-        self, decision_id: str, *, run_id: str, question: str, options: Mapping[str, str] | None = None
+        self, decision_id: str, *, run_id: str, question: str,
+        options: Mapping[str, str] | None = None, kind: str = "question",
     ):
         """Record a question from an active run and mark it as waiting."""
+        if kind not in {"question", "worktree_write"}:
+            raise ValueError("Unsupported decision kind")
         if not question.strip():
             raise ValueError("A question is required")
         if options is not None and (
@@ -37,22 +40,24 @@ class PostgresDecisionStore:
                 """
                 UPDATE runs SET state = 'waiting_for_decision'
                 WHERE run_id = %s AND state = 'active'
+                  AND (%s = 'question' OR permissions_snapshot->'worktree_write' IS DISTINCT FROM 'true'::jsonb)
                 RETURNING run_id, agent_id, project_id, task_id
                 """,
-                (run_id,),
+                (run_id, kind),
             ).fetchone()
             if run is None:
                 raise DecisionStale(decision_id)
             decision = connection.execute(
                 """
-                INSERT INTO decisions (decision_id, run_id, question, options)
-                VALUES (%s, %s, %s, %s)
+                INSERT INTO decisions (decision_id, run_id, question, options, kind)
+                VALUES (%s, %s, %s, %s, %s)
                 RETURNING *
                 """,
-                (decision_id, run_id, question, Jsonb(dict(options)) if options is not None else None),
+                (decision_id, run_id, question, Jsonb(dict(options)) if options is not None else None, kind),
             ).fetchone()
             append_event(connection, "run.state_changed", {"state": "waiting_for_decision"}, **run)
-            append_event(connection, "decision_required", {"decision_id": decision_id}, **run)
+            event = "permission_required" if kind == "worktree_write" else "decision_required"
+            append_event(connection, event, {"decision_id": decision_id, "kind": kind}, **run)
             return decision
 
     def answer(
@@ -138,7 +143,7 @@ class PostgresDecisionStore:
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             return connection.execute(
                 """
-                SELECT decisions.decision_id, decisions.run_id, decisions.question, decisions.options
+                SELECT decisions.decision_id, decisions.run_id, decisions.question, decisions.options, decisions.kind, runs.agent_id
                 FROM decisions JOIN runs USING (run_id)
                 WHERE run_id = %s AND runs.state = 'waiting_for_decision' AND decisions.state = 'open'
                 ORDER BY decisions.created_at, decision_id LIMIT 1

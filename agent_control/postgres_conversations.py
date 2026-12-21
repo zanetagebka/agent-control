@@ -5,7 +5,8 @@ from psycopg.rows import dict_row
 
 
 _TURNS = """
-    SELECT run.run_id, run.state, run.instruction, run.created_at, reply.text AS reply
+    SELECT run.run_id, run.state, run.instruction, run.created_at, reply.text AS reply,
+           COALESCE(run.permissions_snapshot->'worktree_write' = 'true'::jsonb, false) AS worktree_write
     FROM runs AS run
     LEFT JOIN LATERAL (
         SELECT data->>'text' AS text FROM events
@@ -20,9 +21,10 @@ _SESSION_ACTIVITY = """
     SELECT sessions.*, latest.state,
            COALESCE(latest.created_at, sessions.created_at) AS updated_at,
            CASE
-               WHEN latest.state = 'waiting_for_decision' AND EXISTS (
-                   SELECT 1 FROM decisions WHERE run_id = latest.run_id AND state = 'open'
-               ) THEN 'decision_required'
+               WHEN latest.state = 'waiting_for_decision' THEN (
+                   SELECT CASE WHEN kind = 'worktree_write' THEN 'permission_required' ELSE 'decision_required' END
+                   FROM decisions WHERE run_id = latest.run_id AND state = 'open'
+               )
                WHEN sessions.last_seen_run_id IS DISTINCT FROM latest.run_id THEN
                    CASE
                        WHEN latest.state IN ('failed', 'outcome_unknown') THEN latest.state

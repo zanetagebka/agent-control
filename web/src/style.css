@@ -151,6 +151,27 @@ select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit
   white-space: pre-wrap;
 }
 
+.session-decision {
+  display: grid;
+  gap: .65rem;
+  padding: .8rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: .55rem;
+  overflow-wrap: anywhere;
+}
+
+.decision-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.decision-options button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 .unavailable-preview-link {
   color: var(--muted);
 }

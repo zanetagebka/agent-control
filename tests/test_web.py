@@ -622,7 +622,10 @@ class WebReadApiTests(unittest.TestCase):
                 row["task_id"] = task["id"]
                 store.turns.return_value = [{"reply": "Earlier reply", "run_id": "legacy", "state": "finished"}]
                 self.assertEqual(client.get(path).json()["turns"][0]["reply"], "Earlier reply")
-                store.list.return_value = [{**row, "state": "finished"}]
+                store.list.return_value = [{**row, "state": "finished", "inbox_reason": "new_reply"}]
+                store.inbox_counts.return_value = {
+                    "pending_count": 1, "action_required_count": 0, "unread_reply_count": 1,
+                }
                 inbox = client.get("/api/v1/inbox").json()["sessions"]
                 self.assertEqual(inbox[0]["session_id"], sid)
                 self.assertEqual(inbox[0]["project_name"], "project-a")
@@ -644,6 +647,22 @@ class WebReadApiTests(unittest.TestCase):
                 self.assertEqual(client.post(send, headers=key, json=text).json(), sent.json())
                 self.assertEqual(client.post(send, headers=key, json={"text": "Different"}).status_code, 409)
                 enqueue.assert_called_once()
+
+                store.turns.return_value = [{"reply": None, "run_id": "waiting", "state": "waiting_for_decision",
+                                             "worktree_write": False}]
+                with (
+                    patch("agent_control.postgres_decisions.PostgresDecisionStore.open_for_run", side_effect=lambda _: {
+                        "decision_id": "decision-a", "kind": "worktree_write", "agent_id": "codex",
+                    }),
+                    patch("agent_control.postgres_agents.PostgresAgentStore.get_agent") as agent_settings,
+                ):
+                    agent_settings.return_value = {"permissions": {}}
+                    self.assertFalse(client.get(path).json()["decision"]["write_enabled_for_next_turn"])
+                    agent_settings.return_value = {"permissions": {"worktree_write": True}}
+                    refreshed = client.get(path).json()
+                    self.assertTrue(refreshed["decision"]["write_enabled_for_next_turn"])
+                    self.assertFalse(refreshed["turns"][-1]["worktree_write"])
+                    self.assertEqual(refreshed["state"], "waiting_for_decision")
 
     @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
     def test_task_event_stream_resumes_after_last_event_id(self) -> None:

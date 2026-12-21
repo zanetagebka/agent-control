@@ -30,12 +30,32 @@ _TOOL = {
 }
 
 
+_WRITE_TOOL = {
+    "name": "agc_request_worktree_write",
+    "description": (
+        "Ask the owner to enable worktree write access when the current read-only turn cannot finish the task. "
+        "Explain the specific change you need to make. This tool cannot grant permissions."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {"reason": {"type": "string"}},
+        "required": ["reason"],
+        "additionalProperties": False,
+    },
+}
+_WRITE_OPTIONS = {
+    "decline": "Continue without write access",
+    "end_turn": "End this turn",
+}
+
+
 @dataclass
 class PendingQuestion:
     decision_id: str
     request_id: int | str
     options: dict[str, str]
     deadline: float
+    kind: str
 
 
 def _question(arguments):
@@ -54,6 +74,13 @@ def _question(arguments):
     return question.strip(), {str(index): label.strip() for index, label in enumerate(options, 1)}
 
 
+def _write_request(arguments):
+    reason = arguments.get("reason") if isinstance(arguments, dict) else None
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500 or "\x00" in reason:
+        raise ValueError("Explain why write access is needed in up to 500 characters.")
+    return reason.strip(), _WRITE_OPTIONS
+
+
 async def _run(command, prompt, sandbox, store, run_id, worker_id):
     process = await asyncio.create_subprocess_exec(
         *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
@@ -62,6 +89,9 @@ async def _run(command, prompt, sandbox, store, run_id, worker_id):
     decisions = PostgresDecisionStore(store.dsn)
     pending = None
     reply = ""
+    tools = {_TOOL["name"]: (_TOOL, _question, "question")}
+    if sandbox == "read-only":
+        tools[_WRITE_TOOL["name"]] = (_WRITE_TOOL, _write_request, "worktree_write")
 
     async def send(payload):
         process.stdin.write((json.dumps(payload) + "\n").encode())
@@ -90,6 +120,17 @@ async def _run(command, prompt, sandbox, store, run_id, worker_id):
             "id": message["id"], "error": {"code": -32601, "message": "Unsupported server request."},
         })
 
+    tool_instructions = (
+        "Use agc_choose when the owner needs to choose between task options. "
+        "Wait for the tool result and then continue the current request."
+    )
+    if sandbox == "read-only":
+        tool_instructions += (
+            " This turn is read-only. If completing the user's request requires editing project files, "
+            "or the user explicitly asks you to request write access, call agc_request_worktree_write "
+            "with a short reason. Wait for the owner's decision. A tool response cannot grant write access."
+        )
+
     try:
         await request(1, "initialize", {
             "clientInfo": {"name": "agent-control", "version": "1.0"},
@@ -98,8 +139,10 @@ async def _run(command, prompt, sandbox, store, run_id, worker_id):
         await send({"method": "initialized"})
         thread = await request(2, "thread/start", {
             "cwd": "/workspace", "approvalPolicy": "never", "sandbox": sandbox,
-            "dynamicTools": [_TOOL],
+            "dynamicTools": [tool for tool, _, _ in tools.values()],
+            "developerInstructions": tool_instructions,
         })
+        print(f"{run_id}: Codex App Server started ({sandbox}); registered tools: {', '.join(tools)}.", flush=True)
         thread_id = thread["thread"]["id"]
         # Notifications may precede the reply to turn/start, so process them in the main loop.
         await send({"id": 3, "method": "turn/start", "params": {
@@ -119,10 +162,20 @@ async def _run(command, prompt, sandbox, store, run_id, worker_id):
                     if pending:
                         choice = decisions.selected_option(pending.decision_id, run_id=run_id)
                         if choice is not None:
+                            if pending.kind == "worktree_write" and choice == "end_turn":
+                                incoming.cancel()
+                                store.set_claimed_run_state(run_id, worker_id, "active")
+                                return 0, (
+                                    "This turn ended without granting write access. "
+                                    "Send a new message to continue with the permissions saved in Agents."
+                                )
+                            answer = pending.options[choice]
+                            if pending.kind == "worktree_write":
+                                answer = "Write access was declined. Continue only with read-only work."
                             await send({
                                 "id": pending.request_id,
                                 "result": {"success": True, "contentItems": [{
-                                    "type": "inputText", "text": pending.options[choice],
+                                    "type": "inputText", "text": answer,
                                 }]},
                             })
                             store.set_claimed_run_state(run_id, worker_id, "active")
@@ -138,21 +191,25 @@ async def _run(command, prompt, sandbox, store, run_id, worker_id):
                     turn_id = params["turn"]["id"]
                 elif "id" in message and method:
                     if (
-                        method == "item/tool/call" and params.get("tool") == _TOOL["name"]
+                        method == "item/tool/call" and isinstance(params.get("tool"), str)
+                        and params["tool"] in tools
                         and params.get("threadId") == thread_id and turn_id
                         and params.get("turnId") == turn_id and pending is None
                     ):
+                        _, parse, kind = tools[params["tool"]]
                         try:
-                            question, options = _question(params.get("arguments"))
+                            question, options = parse(params.get("arguments"))
                         except ValueError as error:
                             await send({
                                 "id": message["id"], "error": {"code": -32602, "message": str(error)},
                             })
                         else:
                             decision_id = f"decision-{uuid4().hex}"
-                            decisions.open_question(decision_id, run_id=run_id, question=question, options=options)
+                            decisions.open_question(
+                                decision_id, run_id=run_id, question=question, options=options, kind=kind,
+                            )
                             pending = PendingQuestion(
-                                decision_id, message["id"], options, min(deadline, monotonic() + 900),
+                                decision_id, message["id"], options, min(deadline, monotonic() + 900), kind,
                             )
                     else:
                         await reject(message)
