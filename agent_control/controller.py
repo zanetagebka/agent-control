@@ -3,14 +3,29 @@
 from __future__ import annotations
 
 import shlex
+import shutil
+import subprocess
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from functools import partial, wraps
 from pathlib import Path
 from typing import Any, Callable
+from uuid import uuid4
 
-from .project_config import default_check_command, detect_project_config
+from .project_config import detect_project_config
+from .review import (
+    capture_frozen_workspace_review,
+    capture_worktree_review,
+    checks_config_version,
+    evaluate_review_snapshot,
+    materialize_review_workspace,
+    normalize_checks_config,
+    resolve_configured_checks,
+    review_merge_tree,
+    worktree_review_fingerprint,
+)
 from .runners import (
+    MAX_OUTPUT_CHARS,
     SUPPORTED_AGENTS,
     AgentExecutor,
     CleanupExecutor,
@@ -29,7 +44,7 @@ from .worktrees import (
     commit_if_dirty,
     create_task_worktree,
     delete_task_branch,
-    merge_task_worktree,
+    merge_reviewed_tree,
     prepare_project_sandbox,
     rebase_onto_main,
     remove_orphan_worktrees,
@@ -46,6 +61,7 @@ ACTIVE_STATUSES = (
     "sandbox_failed",
     "changes_requested",
 )
+REVIEWABLE_STATUSES = {"sandbox_ready", "awaiting_approval", "sandbox_failed"}
 ARCHIVED_STATUSES = ("closed", "deleted")
 
 AGENT_RESPONSE_LANGUAGE = (
@@ -135,6 +151,7 @@ class Controller:
         *,
         test_command: str | None = None,
         preview_directory: str | None = None,
+        checks: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         if repository_path is not None:
             repository = self.attach_repository(repository_path)
@@ -145,6 +162,8 @@ class Controller:
         config = self.detect_project_config(repository)
         if test_command is not None:
             config["testCommand"] = shlex.split(test_command) if test_command.strip() else None
+        if checks is not None:
+            config["checks"] = normalize_checks_config(checks)
         if preview_directory is not None:
             clean_dir = preview_directory.strip().strip("/")
             if clean_dir and (Path(clean_dir).is_absolute() or ".." in Path(clean_dir).parts):
@@ -154,13 +173,6 @@ class Controller:
         state["projectConfig"] = config
         self.save(state)
         return {"repository": repository, "config": config}
-
-    @staticmethod
-    def _configured_check_command(state: dict[str, Any], worktree: str) -> list[str]:
-        configured = (state.get("projectConfig") or {}).get("testCommand")
-        if isinstance(configured, list) and configured and all(isinstance(arg, str) for arg in configured):
-            return configured
-        return default_check_command(worktree)
 
     def _has_configured_preview(self, worktree: str | Path) -> bool:
         preview_dir = str((self.load().get("projectConfig") or {}).get("previewDirectory") or "dist")
@@ -391,7 +403,7 @@ class Controller:
         exit_code = int(launched["lastAgentRun"]["exitCode"])
         if exit_code != 0:
             raise RuntimeError(f"Agent {selected_agent} exited with code {exit_code}.")
-        reviewed = self.review(running["id"])
+        reviewed = self.review(running["id"], run_checks=False)
         preview_info = self._maybe_start_preview(reviewed, port=port, enabled=start_preview)
         return {"task": self.get(running["id"]), "preview": preview_info}
 
@@ -447,7 +459,7 @@ class Controller:
         exit_code = int(launched["lastAgentRun"]["exitCode"])
         if exit_code != 0:
             raise RuntimeError(f"Agent {selected_agent} exited with code {exit_code}.")
-        reviewed = self.review(tid)
+        reviewed = self.review(tid, run_checks=False)
         preview_info = self._maybe_start_preview(reviewed, port=port, enabled=start_preview)
         return {"task": self.get(tid), "preview": preview_info}
 
@@ -481,7 +493,7 @@ class Controller:
         exit_code = int(launched["lastAgentRun"]["exitCode"])
         if exit_code != 0:
             raise RuntimeError(f"Agent {selected_agent} exited with code {exit_code} while resolving rebase.")
-        reviewed = self.review(tid)
+        reviewed = self.review(tid, run_checks=False)
         preview_info = self._maybe_start_preview(reviewed, port=port, enabled=start_preview)
         return {"task": self.get(tid), "alreadyUpToDate": False, "usedAgent": True, "preview": preview_info}
 
@@ -570,11 +582,7 @@ class Controller:
         if task["status"] == "changes_requested":
             task = self.resume(tid)
         if task["status"] == "sandbox_ready":
-            check_cmd = self._configured_check_command(self.load(), task["worktree"])
-            task = self.sandbox(tid, check_cmd)
-            if task["status"] != "awaiting_approval":
-                output = (task.get("sandbox") or {}).get("output", "")
-                raise RuntimeError(f"Offline sandbox check failed for {tid}:\n{output}".strip())
+            self.review(tid)
         return self.accept_and_merge(tid)
 
     def create(
@@ -833,68 +841,300 @@ class Controller:
     def sandbox(self, task_id: str, command: list[str]) -> dict[str, Any]:
         if not command:
             raise ValueError("A sandbox command is required.")
-        task = self.get(task_id)
-        if task["status"] != "sandbox_ready":
-            raise RuntimeError(f"Cannot run a sandbox command while {task_id} is {task['status']}.")
-        started_at = utc_now()
-        sandbox_command = list(command)
-        result = self.execute_sandbox(task["worktree"], sandbox_command)
-        exit_code = int(result.get("exitCode", 1))
-        output = str(result.get("output", ""))
-        cmd_str = " ".join(sandbox_command)
-        message = (
-            f"Sandbox command succeeded: {cmd_str}"
-            if exit_code == 0
-            else f"Sandbox command failed with exit code {exit_code}: {cmd_str}"
+        return self._review(task_id, run_checks=True, manual_command=list(command))
+
+    @staticmethod
+    def _evaluate_review(task: dict[str, Any], state: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+        return evaluate_review_snapshot(
+            snapshot,
+            worktree=task.get("worktree"),
+            base_commit=task.get("baseCommit"),
+            repository=state.get("repository"),
+            project_config=state.get("projectConfig"),
         )
 
-        def record_result(current: dict[str, Any], _state: dict[str, Any]) -> str:
-            if any(current.get(key) != task.get(key) for key in ("worktree", "baseCommit")):
-                raise RuntimeError(f"The worktree changed while checks were running for {task_id}.")
-            current["sandbox"] = {
-                "command": sandbox_command,
-                "exitCode": exit_code,
-                "output": output,
-                "startedAt": started_at,
-                "completedAt": utc_now(),
-            }
-            return message
-
-        status = "awaiting_approval" if exit_code == 0 else "sandbox_failed"
-        checked = self._transition(task_id, {"sandbox_ready"}, status, record_result)
-        if output:
-            self.log(checked, output)
-        return checked
+    def _assert_verified_for_acceptance(
+        self, task: dict[str, Any], state: dict[str, Any], *, action: str
+    ) -> dict[str, Any]:
+        snapshot = task.get("review") or {}
+        evaluation = self._evaluate_review(task, state, snapshot)
+        if not evaluation["canAccept"]:
+            reason = " ".join(evaluation["acceptanceBlockers"]) or "Review snapshot is not valid."
+            raise RuntimeError(f"Cannot {action} {task['id']}: {reason}")
+        return snapshot
 
     def approve(self, task_id: str) -> dict[str, Any]:
-        return self._transition(
-            task_id,
-            {"awaiting_approval"},
-            "accepted",
-            lambda _t, _s: "Accepted. In this prototype no Git commit or merge is performed.",
-        )
+        def work(task: dict[str, Any], state: dict[str, Any]) -> str:
+            self._assert_verified_for_acceptance(task, state, action="approve")
+            return "Accepted. In this prototype no Git commit or merge is performed."
 
-    @_serialize_state
-    def review(self, task_id: str) -> dict[str, Any]:
+        return self._transition(task_id, {"awaiting_approval", "sandbox_failed"}, "accepted", work)
+
+    def preview_diff(self, task_id: str) -> dict[str, Any]:
+        """Read the current diff and file list without writing state or overwriting a snapshot."""
         state = self.load()
         task = self._find_task(state, task_id)
         worktree = task.get("worktree")
         base_commit = task.get("baseCommit")
+        repository = state.get("repository")
         if not worktree or not base_commit:
             raise RuntimeError("Run a task before reviewing it.")
-        review = review_snapshot(worktree, base_commit)
-        task["review"] = review
-        task["updatedAt"] = utc_now()
-        task["events"].append(
+        if not Path(worktree).is_dir():
+            raise RuntimeError(f"Worktree for {task['id']} is unavailable.")
+        if repository and not belongs_to_project(worktree, repository):
+            raise RuntimeError(f"Worktree for {task['id']} is outside the registered project.")
+        return {"task": task, "review": capture_worktree_review(worktree, base_commit)}
+
+    def review(self, task_id: str, *, run_checks: bool = True) -> dict[str, Any]:
+        return self._review(task_id, run_checks=run_checks)
+
+    def _review(
+        self, task_id: str, *, run_checks: bool, manual_command: list[str] | None = None
+    ) -> dict[str, Any]:
+        with self._state_store.locked():
+            state = self.load()
+            task = self._find_task(state, task_id)
+            local_task_id = task["id"]
+            start_status = task["status"]
+            if manual_command is not None and start_status not in REVIEWABLE_STATUSES:
+                raise RuntimeError(f"Cannot run a sandbox command while {task_id} is {start_status}.")
+            worktree = task.get("worktree")
+            base_commit = task.get("baseCommit")
+            repository = state.get("repository")
+            if not worktree or not base_commit:
+                raise RuntimeError("Run a task before reviewing it.")
+            if not Path(worktree).is_dir():
+                raise RuntimeError(f"Worktree for {local_task_id} is unavailable.")
+            if repository and not belongs_to_project(worktree, repository):
+                raise RuntimeError(f"Worktree for {local_task_id} is outside the registered project.")
+            project_config = state.get("projectConfig")
+            runnable_checks, skipped_checks = resolve_configured_checks(project_config)
+            config_version = checks_config_version(project_config)
+            if manual_command is not None and not any(check["command"] == manual_command for check in runnable_checks):
+                runnable_checks.append({"name": "manual sandbox command", "command": manual_command})
+
+        with materialize_review_workspace(worktree, base_commit) as (frozen_dir, scratch_dir, resolved_base):
+            captured = capture_frozen_workspace_review(frozen_dir, resolved_base)
+            captured["mergeTree"] = review_merge_tree(frozen_dir, scratch_dir)
+            if not run_checks or not runnable_checks:
+                snapshot_skipped = list(skipped_checks)
+                if not run_checks:
+                    for item in runnable_checks:
+                        snapshot_skipped.append(
+                            {
+                                "name": item["name"],
+                                "command": list(item["command"]),
+                                "reason": "Offline checks were not executed for this snapshot.",
+                            }
+                        )
+                    verification = "not_run"
+                else:
+                    verification = "skipped"
+                with self._state_store.locked():
+                    state = self.load()
+                    current = self._find_task(state, local_task_id)
+                    self._assert_review_target(current, worktree, base_commit, start_status)
+                    existing_review = current.get("review")
+                    if (
+                        not run_checks
+                        and isinstance(existing_review, dict)
+                        and existing_review.get("checksRun")
+                        and existing_review.get("mergeTree") == captured["mergeTree"]
+                        and existing_review.get("reviewVersion") == captured["reviewVersion"]
+                        and existing_review.get("baseCommit") == captured["baseCommit"]
+                        and existing_review.get("checksConfigVersion") == config_version
+                    ):
+                        return current
+                    return self._persist_review_snapshot(
+                        state,
+                        current,
+                        captured,
+                        checks_config_ver=config_version,
+                        checks_run=False,
+                        checks=[],
+                        skipped_checks=snapshot_skipped,
+                        errors=[],
+                        verification=verification,
+                        update_status=run_checks,
+                    )
+
+            check_results: list[dict[str, Any]] = []
+            errors: list[str] = []
+            for idx, check in enumerate(runnable_checks):
+                started_at = utc_now()
+                cmd = list(check["command"])
+                try:
+                    if self.execute_sandbox is default_sandbox_executor:
+                        result = default_sandbox_executor(str(frozen_dir), cmd, readonly=True)
+                    else:
+                        check_workspace = scratch_dir / f"check-{idx}"
+                        shutil.copytree(frozen_dir, check_workspace, symlinks=True)
+                        result = self.execute_sandbox(str(check_workspace), cmd)
+                    exit_code: int | None = int(result.get("exitCode", 1))
+                    output = str(result.get("output", ""))[:MAX_OUTPUT_CHARS]
+                    completed_at = utc_now()
+                    if exit_code == 0:
+                        status = "passed"
+                        error_msg = None
+                    else:
+                        status = "failed"
+                        error_msg = f"Offline check '{check['name']}' failed with exit code {exit_code}."
+                        errors.append(error_msg)
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    exit_code = None
+                    output = ""
+                    completed_at = utc_now()
+                    status = "error"
+                    error_msg = f"Offline check '{check['name']}' encountered an error: {exc}"
+                    errors.append(error_msg)
+                check_results.append(
+                    {
+                        "name": check["name"],
+                        "command": cmd,
+                        "status": status,
+                        "exitCode": exit_code,
+                        "output": output,
+                        "error": error_msg,
+                        "startedAt": started_at,
+                        "completedAt": completed_at,
+                    }
+                )
+
+        with self._state_store.locked():
+            state = self.load()
+            current = self._find_task(state, local_task_id)
+            self._assert_review_target(current, worktree, base_commit, start_status)
+            try:
+                after = worktree_review_fingerprint(worktree, base_commit)
+            except (OSError, RuntimeError):
+                changed_during_checks = True
+            else:
+                changed_during_checks = after["reviewVersion"] != captured["reviewVersion"]
+            config_changed_during_checks = checks_config_version(state.get("projectConfig")) != config_version
+            if changed_during_checks:
+                verification = "stale"
+                errors.append("The worktree changed while offline checks were running.")
+            elif config_changed_during_checks:
+                verification = "stale"
+                errors.append("The configured offline checks changed while checks were running.")
+            elif any(item["status"] in {"failed", "error"} for item in check_results):
+                verification = "failed"
+            else:
+                verification = "passed"
+            reviewed = self._persist_review_snapshot(
+                state,
+                current,
+                captured,
+                checks_config_ver=config_version,
+                checks_run=True,
+                checks=check_results,
+                skipped_checks=skipped_checks,
+                errors=errors,
+                verification=verification,
+                update_status=True,
+                manual_command=manual_command,
+            )
+            if manual_command is not None and verification == "stale":
+                if changed_during_checks:
+                    raise RuntimeError(f"The worktree changed while checks were running for {task_id}.")
+                raise RuntimeError(errors[-1])
+            return reviewed
+
+    @staticmethod
+    def _assert_review_target(task: dict[str, Any], worktree: str, base: str, start_status: str) -> None:
+        same_status = task["status"] == start_status or (
+            start_status in REVIEWABLE_STATUSES and task["status"] in REVIEWABLE_STATUSES
+        )
+        if not same_status or task.get("worktree") != worktree or task.get("baseCommit") != base:
+            raise RuntimeError(f"The task changed while reviewing {task['id']}. Run review again.")
+
+    def _persist_review_snapshot(
+        self,
+        state: dict[str, Any],
+        task: dict[str, Any],
+        captured: dict[str, Any],
+        *,
+        checks_config_ver: str,
+        checks_run: bool,
+        checks: list[dict[str, Any]],
+        skipped_checks: list[dict[str, Any]],
+        errors: list[str],
+        verification: str,
+        update_status: bool,
+        manual_command: list[str] | None = None,
+    ) -> dict[str, Any]:
+        created_at = utc_now()
+        snapshot_id = f"rev-{uuid4().hex}"
+        snapshot: dict[str, Any] = {
+            "snapshotId": snapshot_id,
+            "createdAt": created_at,
+            **captured,
+            "checksConfigVersion": checks_config_ver,
+            "checksRun": checks_run,
+            "checks": checks,
+            "skippedChecks": skipped_checks,
+            "errors": errors,
+            "verification": verification,
+        }
+        self._state_store.save_review_snapshot(task["id"], snapshot_id, snapshot)
+        task["review"] = snapshot
+        task.setdefault("reviewSnapshots", []).append(
             {
-                "at": task["updatedAt"],
-                "type": "reviewed",
-                "message": "Review snapshot generated; no files were changed.",
+                "snapshotId": snapshot_id,
+                "reviewVersion": snapshot["reviewVersion"],
+                "checksConfigVersion": checks_config_ver,
+                "createdAt": created_at,
+                "verification": verification,
             }
         )
+        if update_status and task["status"] in REVIEWABLE_STATUSES:
+            if verification in {"passed", "skipped"}:
+                task["status"] = "awaiting_approval"
+            elif verification == "failed":
+                task["status"] = "sandbox_failed"
+        if manual_command is not None:
+            manual_result = next(item for item in checks if item["command"] == manual_command)
+            task["sandbox"] = {
+                **{key: manual_result[key] for key in ("command", "exitCode", "output", "startedAt", "completedAt")},
+                **{key: snapshot[key] for key in ("baseCommit", "taskHead", "reviewVersion", "checksConfigVersion")},
+            }
+        task["updatedAt"] = created_at
+        message = (
+            f"Review snapshot {snapshot_id} captured for {snapshot['reviewVersion']} "
+            f"(verification: {verification}); no worktree files were changed."
+        )
+        task["events"].append({"at": created_at, "type": "reviewed", "message": message})
         self.save(state)
-        self.log(task, f"Review snapshot generated.\n{review['stat']}")
+        self.log(task, f"{message}\n{snapshot['stat']}")
         return task
+
+    def inspect_review(self, task_id: str, *, snapshot_id: str | None = None) -> dict[str, Any] | None:
+        """Read an immutable review snapshot and evaluate live staleness without mutating state."""
+        state = self.load()
+        task = self._find_task(state, task_id)
+        if snapshot_id is not None:
+            snapshot = self._state_store.load_review_snapshot(task["id"], snapshot_id)
+        else:
+            stored = task.get("review")
+            if not isinstance(stored, dict):
+                return None
+            stored_id = stored.get("snapshotId")
+            if isinstance(stored_id, str):
+                try:
+                    snapshot = self._state_store.load_review_snapshot(task["id"], stored_id)
+                except KeyError:
+                    snapshot = dict(stored)
+            else:
+                snapshot = dict(stored)
+        evaluation = self._evaluate_review(task, state, snapshot)
+        latest = task.get("review") or {}
+        if evaluation["canAccept"]:
+            if snapshot.get("snapshotId") != latest.get("snapshotId"):
+                evaluation["acceptanceBlockers"].append("A newer review snapshot is available.")
+            if task["status"] != "awaiting_approval":
+                evaluation["acceptanceBlockers"].append("The task is not awaiting approval.")
+            evaluation["canAccept"] = not evaluation["acceptanceBlockers"]
+        return {"taskId": task["id"], "snapshot": snapshot, "evaluation": evaluation}
 
     def request_changes(self, task_id: str, note: str) -> dict[str, Any]:
         if not note or not note.strip():
@@ -918,7 +1158,7 @@ class Controller:
     def accept_and_merge(self, task_id: str) -> dict[str, Any]:
         state = self.load()
         task = self._find_task(state, task_id)
-        if task["status"] != "awaiting_approval":
+        if task["status"] not in {"awaiting_approval", "sandbox_failed"}:
             raise RuntimeError(f"Cannot accept and merge {task_id} while it is {task['status']}.")
         repository = state.get("repository")
         worktree = task.get("worktree")
@@ -928,17 +1168,28 @@ class Controller:
             raise RuntimeError(
                 "Task is missing the repository, worktree, branch, or base commit needed for merge."
             )
-        task["commit"] = merge_task_worktree(
-            repository, worktree, branch, base_commit, f"Task {task['id']}: {task['description']}"
-        )
+        snapshot = self._assert_verified_for_acceptance(task, state, action="accept and merge")
+        with materialize_review_workspace(worktree, base_commit) as (workspace, scratch, resolved_base):
+            frozen = worktree_review_fingerprint(workspace, resolved_base)
+            tree = review_merge_tree(workspace, scratch)
+            if frozen["reviewVersion"] != snapshot["reviewVersion"] or tree != snapshot["mergeTree"]:
+                raise RuntimeError(f"Cannot accept and merge {task_id}: worktree changed after offline checks ran.")
+            task["commit"] = merge_reviewed_tree(
+                repository, workspace, tree, frozen["taskHead"], base_commit, f"Task {task['id']}: {task['description']}"
+            )
         task["status"] = "merged"
-        cleanup_info = self._cleanup_task_resources(state, task, force_branch_delete=False)
-        task["cleanup"] = cleanup_info
         task["updatedAt"] = utc_now()
-        message = (
-            f"Accepted and fast-forward merged {branch} into main at {task['commit']}; "
-            "worktree, task branch, and preview container cleaned up."
-        )
+        message = f"Accepted and fast-forward merged {branch} into main at {task['commit']}."
+        try:
+            live = worktree_review_fingerprint(worktree, base_commit)
+        except (OSError, RuntimeError):
+            live = {}
+        if live.get("reviewVersion") == snapshot["reviewVersion"]:
+            task["cleanup"] = self._cleanup_task_resources(state, task, force_branch_delete=False)
+            message += " Worktree, task branch, and preview container cleaned up."
+        else:
+            task["retainWorktree"] = True
+            message += " The worktree changed during merge and was kept."
         task["events"].append({"at": task["updatedAt"], "type": "merged", "message": message})
         self.save(state)
         self.log(task, message)
@@ -976,7 +1227,8 @@ class Controller:
         repository = state.get("repository")
         active_ids = {t["id"] for t in state["tasks"] if t["status"] in ACTIVE_STATUSES}
         retained_ids = active_ids | {
-            t["id"] for t in state["tasks"] if t["status"] in ARCHIVED_STATUSES and t.get("worktree")
+            t["id"] for t in state["tasks"]
+            if t.get("worktree") and (t["status"] in ARCHIVED_STATUSES or t.get("retainWorktree"))
         }
         if state.get("activeTaskId") and state["activeTaskId"] not in active_ids:
             state["activeTaskId"] = None

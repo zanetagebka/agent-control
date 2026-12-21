@@ -87,7 +87,8 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(run_git(repo, ["status", "--porcelain"]), "")
         sandboxed = controller.sandbox(created["id"], ["python3", "--version"])
         self.assertEqual(sandboxed["status"], "awaiting_approval")
-        self.assertEqual(calls, [{"worktree": expected_wt, "command": ["python3", "--version"]}])
+        self.assertEqual([call["command"] for call in calls], [["python3", "--version"]])
+        self.assertNotEqual(calls[0]["worktree"], expected_wt)
         approved = controller.approve(created["id"])
         self.assertEqual(approved["status"], "accepted")
 
@@ -281,7 +282,7 @@ class ControllerTests(unittest.TestCase):
         controller.run(created["id"])
         failed = controller.sandbox(created["id"], ["python3", "-m", "unittest"])
         self.assertEqual(failed["status"], "sandbox_failed")
-        with self.assertRaisesRegex(RuntimeError, "Cannot move"):
+        with self.assertRaisesRegex(RuntimeError, "offline checks failed"):
             controller.approve(created["id"])
 
     def test_reviews_requests_changes_and_fast_forward_merges_accepted_task(self) -> None:
@@ -423,7 +424,10 @@ class ControllerTests(unittest.TestCase):
             execute_preview=fake_preview,
         )
         repo = self.make_repository()
-        controller.attach_repository(repo)
+        controller.setup_project(
+            repo,
+            test_command="sh -ceu 'test -f dist/index.html && node --check dist/app.js'",
+        )
 
         first = controller.quick_do("Add reset button", port=4173)
         wt = first["task"]["worktree"]
@@ -538,7 +542,7 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("Agent for task-0001: agy", text)
         self.assertIn("Agent for task-0001 set to: codex", text)
         self.assertIn("Unsupported agent", text)
-        self.assertIn("Offline check passed; merged into main", text)
+        self.assertIn("Merged the reviewed changes into main", text)
         self.assertEqual(controller.load()["repository"], str(repo))
         self.assertEqual((repo / "README.md").read_text(encoding="utf-8"), "# Updated in locked shell\n")
 

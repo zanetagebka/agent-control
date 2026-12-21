@@ -8,6 +8,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Added
 
+- **2026-12-21** Added immutable task review snapshots to the CLI and the authenticated read API, including new files, offline check results, and staleness.
+
 - **2026-12-18** Added a pending session count to the Inbox tab and clear attention indicators for each waiting thread.
 - **2026-12-18** Added Inbox links for unread session replies and turns that failed or have an unknown outcome.
 - **2026-12-18** Added project sessions with task attachment, saved conversations, and follow-up messages in the same task worktree.
@@ -43,6 +45,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 - **2026-12-17** Standardized application text and agent instructions in English.
 
 ### Fixed
+
+- **2026-12-21** Require all configured offline checks for the current review, keep review versions stable across Git diff settings, and merge the verified Git tree.
 
 - **2026-12-18** Fixed repeated Git path errors when Codex starts in a managed worktree sandbox.
 - **2026-12-18** Named task branches from their descriptions and preserved existing branches on name collisions.
