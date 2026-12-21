@@ -197,7 +197,7 @@ onUnmounted(() => {
           </button>
         </section>
         <AddProjectView v-else-if="addingProject" />
-        <ProjectsView v-else-if="screen === 'projects'" :key="projectId" :project-id="projectId" :task-id="taskId" />
+        <ProjectsView v-else-if="screen === 'projects'" :project-id="projectId" :task-id="taskId" />
         <AgentsView v-else-if="screen === 'agents'" />
         <SessionDetailView v-else-if="screen === 'sessions' && conversationId" :key="conversationId" :session-id="conversationId" />
         <SessionsListView v-else-if="screen === 'sessions'" />

@@ -2,16 +2,13 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 
 import { readApi, statusLabel, writeApi } from './read-api'
-import { useSession } from './session'
+import TaskEventsHistory from './TaskEventsHistory.vue'
 import { useVisiblePolling } from './use-visible-polling'
 
 type Run = { state: string; reply: string | null; can_retry: boolean }
-type TaskEvent = { event_cursor: string; run_id: string | null; type: string; created_at: string; data: { state?: string; text?: string } }
-type EventPage = { events: TaskEvent[] }
 
 const props = defineProps<{ taskId: string; runId: string }>()
 const emit = defineEmits<{ retried: [runId: string] }>()
-const session = useSession()
 const state = ref('')
 const reply = ref('')
 const canRetry = ref(false)
@@ -19,17 +16,9 @@ const retrying = ref(false)
 const retryError = ref('')
 const runLoading = ref(false)
 const runError = ref('')
-const events = ref<TaskEvent[]>([])
-const eventLoading = ref(false)
-const eventError = ref('')
-const hasMore = ref(true)
-const pageSize = 25
-let cursor = 0n
+const streamOpen = ref(false)
 let statusUpdates = 0
-let eventsRequested = false
-let historyOpen = false
 let alive = true
-let source: EventSource | undefined
 
 const summaries: Partial<Record<string, string>> = {
   queued: 'The task is waiting for the worker.',
@@ -89,108 +78,24 @@ async function retryRun() {
   }
 }
 
-function parseCursor(raw: unknown): bigint | null {
-  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
-  try {
-    return BigInt(raw)
-  } catch {
-    return null
-  }
+function handleStreamOpen() {
+  streamOpen.value = true
+  if (!runLoading.value) void loadRun()
 }
 
-function addEvent(event: TaskEvent) {
-  const eventId = parseCursor(event.event_cursor)
-  if (eventId === null || eventId <= cursor) return false
-  events.value.push(event)
-  cursor = eventId
-  return true
+function handleStreamClosed() {
+  streamOpen.value = false
 }
 
-function stopEvents() {
-  source?.close()
-  source = undefined
+function handleRunStateChanged(nextState: string) {
+  statusUpdates++
+  state.value = nextState
+  runError.value = ''
+  if (['finished', 'failed', 'stopped'].includes(nextState)) void loadRun()
 }
 
-function parseEventFrame(raw: string): TaskEvent | null {
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object') return null
-  const candidate = parsed as Partial<TaskEvent>
-  if (
-    typeof candidate.event_cursor !== 'string'
-    || parseCursor(candidate.event_cursor) === null
-    || typeof candidate.type !== 'string'
-    || typeof candidate.created_at !== 'string'
-  ) {
-    return null
-  }
-  const data = candidate.data && typeof candidate.data === 'object' ? candidate.data : {}
-  return {
-    event_cursor: candidate.event_cursor,
-    run_id: typeof candidate.run_id === 'string' ? candidate.run_id : null,
-    type: candidate.type,
-    created_at: candidate.created_at,
-    data,
-  }
-}
-
-function startEvents() {
-  if (!alive || !historyOpen || hasMore.value || source) return
-  const url = `/api/v1/tasks/${encodeURIComponent(props.taskId)}/events/stream?after=${cursor}`
-  const stream = new EventSource(url)
-  source = stream
-  stream.onopen = () => {
-    if (alive && source === stream && !runLoading.value) void loadRun()
-  }
-  stream.onmessage = ({ data }: MessageEvent<string>) => {
-    if (!alive || source !== stream) return
-    const event = parseEventFrame(data)
-    if (!event || !addEvent(event) || event.run_id !== props.runId) return
-    if (event.type === 'agent.message' && typeof event.data.text === 'string' && event.data.text) {
-      reply.value = event.data.text
-    }
-    if (event.type !== 'run.state_changed' || typeof event.data.state !== 'string' || !event.data.state) return
-    statusUpdates++
-    state.value = event.data.state
-    runError.value = ''
-    if (['finished', 'failed', 'stopped'].includes(state.value)) void loadRun()
-  }
-  stream.onerror = () => {
-    if (!alive || source !== stream || stream.readyState !== EventSource.CLOSED) return
-    stopEvents()
-    eventError.value = 'Live updates are unavailable. Try again.'
-    void session.synchronize()
-  }
-}
-
-async function loadEvents() {
-  if (!alive || eventLoading.value) return
-  eventLoading.value = true
-  eventError.value = ''
-  eventsRequested = true
-  try {
-    const params = new URLSearchParams({ after: String(cursor), limit: String(pageSize) })
-    const page = await readApi<EventPage>(`tasks/${encodeURIComponent(props.taskId)}/events?${params}`)
-    if (!alive) return
-    for (const event of page.events) addEvent(event)
-    hasMore.value = page.events.length === pageSize
-    startEvents()
-  } catch (failure) {
-    if (alive) eventError.value = failure instanceof Error ? failure.message : 'Could not load events.'
-  } finally {
-    if (alive) eventLoading.value = false
-  }
-}
-
-function openHistory(event: Event) {
-  historyOpen = event.currentTarget instanceof HTMLDetailsElement && event.currentTarget.open
-  if (!historyOpen) stopEvents()
-  else if (!eventsRequested) void loadEvents()
-  else startEvents()
+function handleAgentMessage(text: string) {
+  reply.value = text
 }
 
 useVisiblePolling({
@@ -198,7 +103,7 @@ useVisiblePolling({
   onMount: () => void loadRun(),
   onTick: () => {
     if (
-      alive && !runLoading.value && source?.readyState !== EventSource.OPEN
+      alive && !runLoading.value && !streamOpen.value
       && ['queued', 'starting', 'active', 'stop_requested'].includes(state.value)
     ) {
       void loadRun()
@@ -206,11 +111,7 @@ useVisiblePolling({
   },
 })
 
-onBeforeUnmount(() => {
-  alive = false
-  historyOpen = false
-  stopEvents()
-})
+onBeforeUnmount(() => { alive = false })
 </script>
 
 <template>
@@ -241,25 +142,13 @@ onBeforeUnmount(() => {
       <p v-else-if="state === 'finished'">This run has no saved reply.</p>
       <p v-else-if="state === 'queued' || state === 'starting' || state === 'active'">Waiting for the Codex reply.</p>
     </section>
-    <details class="event-history" @toggle="openHistory">
-      <summary>Technical events</summary>
-      <ol v-if="events.length" class="event-list">
-        <li v-for="event in events" :key="event.event_cursor">
-          <span>
-            {{ event.type === 'run.state_changed' && event.data.state ? statusLabel(event.data.state) : event.type }}
-          </span>
-          <time :datetime="event.created_at">{{ new Date(event.created_at).toLocaleString('en-GB') }}</time>
-        </li>
-      </ol>
-      <p v-if="eventLoading" role="status">Loading events…</p>
-      <template v-else-if="eventError">
-        <p class="error" role="alert">{{ eventError }}</p>
-        <button class="secondary-button" type="button" @click="loadEvents">Try again</button>
-      </template>
-      <button v-else-if="events.length && hasMore" class="secondary-button" type="button" @click="loadEvents">
-        Load more
-      </button>
-      <p v-else-if="!events.length">This task has no events yet.</p>
-    </details>
+    <TaskEventsHistory
+      :task-id="taskId"
+      :run-id="runId"
+      @stream-open="handleStreamOpen"
+      @stream-closed="handleStreamClosed"
+      @run-state-changed="handleRunStateChanged"
+      @agent-message="handleAgentMessage"
+    />
   </div>
 </template>
