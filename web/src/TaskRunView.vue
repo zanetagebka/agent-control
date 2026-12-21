@@ -27,6 +27,7 @@ let cursor = 0n
 let statusUpdates = 0
 let eventsRequested = false
 let historyOpen = false
+let alive = true
 let source: EventSource | undefined
 
 const summaries: Partial<Record<string, string>> = {
@@ -42,46 +43,61 @@ const summaries: Partial<Record<string, string>> = {
 const summary = computed(() => summaries[state.value])
 
 async function loadRun() {
+  if (!alive) return
   const updatesAtStart = statusUpdates
   runLoading.value = true
   runError.value = ''
   try {
     const run = await readApi<Run>(`runs/${encodeURIComponent(props.runId)}`)
+    if (!alive) return
     if (updatesAtStart === statusUpdates) {
       state.value = run.state
       reply.value = run.reply ?? ''
       canRetry.value = run.can_retry
     }
   } catch (failure) {
+    if (!alive) return
     if (updatesAtStart === statusUpdates) {
       runError.value = failure instanceof Error ? failure.message : 'Could not load the run.'
     }
   } finally {
-    runLoading.value = false
+    if (alive) runLoading.value = false
   }
 }
 
 async function retryRun() {
-  if (retrying.value) return
+  if (!alive || retrying.value) return
   retrying.value = true
   retryError.value = ''
   try {
     const url = `tasks/${encodeURIComponent(props.taskId)}/runs/${encodeURIComponent(props.runId)}/retry`
     const response = await request(url, { method: 'POST' })
     if (response.status === 401) void session.synchronize()
-    const result = await response.json().catch(() => undefined)
-    if (!response.ok || !result?.run_id) throw new Error(result?.error?.message ?? 'Could not retry the run.')
+    const result = await response.json().catch(() => undefined) as { run_id?: unknown; error?: { message?: string } } | undefined
+    if (!alive) return
+    if (!response.ok || typeof result?.run_id !== 'string' || !result.run_id) {
+      throw new Error(result?.error?.message ?? 'Could not retry the run.')
+    }
     emit('retried', result.run_id)
   } catch (failure) {
-    retryError.value = failure instanceof Error ? failure.message : 'Could not retry the run.'
+    if (alive) retryError.value = failure instanceof Error ? failure.message : 'Could not retry the run.'
   } finally {
-    retrying.value = false
+    if (alive) retrying.value = false
+  }
+}
+
+function parseCursor(raw: unknown): bigint | null {
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
+  try {
+    return BigInt(raw)
+  } catch {
+    return null
   }
 }
 
 function addEvent(event: TaskEvent) {
-  const eventId = BigInt(event.event_cursor)
-  if (eventId <= cursor) return false
+  const eventId = parseCursor(event.event_cursor)
+  if (eventId === null || eventId <= cursor) return false
   events.value.push(event)
   cursor = eventId
   return true
@@ -92,27 +108,56 @@ function stopEvents() {
   source = undefined
 }
 
+function parseEventFrame(raw: string): TaskEvent | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== 'object') return null
+  const candidate = parsed as Partial<TaskEvent>
+  if (
+    typeof candidate.event_cursor !== 'string'
+    || parseCursor(candidate.event_cursor) === null
+    || typeof candidate.type !== 'string'
+    || typeof candidate.created_at !== 'string'
+  ) {
+    return null
+  }
+  const data = candidate.data && typeof candidate.data === 'object' ? candidate.data : {}
+  return {
+    event_cursor: candidate.event_cursor,
+    run_id: typeof candidate.run_id === 'string' ? candidate.run_id : null,
+    type: candidate.type,
+    created_at: candidate.created_at,
+    data,
+  }
+}
+
 function startEvents() {
-  if (!historyOpen || hasMore.value || source) return
+  if (!alive || !historyOpen || hasMore.value || source) return
   const url = `/api/v1/tasks/${encodeURIComponent(props.taskId)}/events/stream?after=${cursor}`
   const stream = new EventSource(url)
   source = stream
   stream.onopen = () => {
-    if (source === stream && !runLoading.value) void loadRun()
+    if (alive && source === stream && !runLoading.value) void loadRun()
   }
   stream.onmessage = ({ data }: MessageEvent<string>) => {
-    if (source !== stream) return
-    const event = JSON.parse(data) as TaskEvent
-    if (!addEvent(event) || event.run_id !== props.runId) return
-    if (event.type === 'agent.message' && event.data.text) reply.value = event.data.text
-    if (event.type !== 'run.state_changed' || !event.data.state) return
+    if (!alive || source !== stream) return
+    const event = parseEventFrame(data)
+    if (!event || !addEvent(event) || event.run_id !== props.runId) return
+    if (event.type === 'agent.message' && typeof event.data.text === 'string' && event.data.text) {
+      reply.value = event.data.text
+    }
+    if (event.type !== 'run.state_changed' || typeof event.data.state !== 'string' || !event.data.state) return
     statusUpdates++
     state.value = event.data.state
     runError.value = ''
     if (['finished', 'failed', 'stopped'].includes(state.value)) void loadRun()
   }
   stream.onerror = () => {
-    if (source !== stream || stream.readyState !== EventSource.CLOSED) return
+    if (!alive || source !== stream || stream.readyState !== EventSource.CLOSED) return
     stopEvents()
     eventError.value = 'Live updates are unavailable. Try again.'
     void session.synchronize()
@@ -120,20 +165,21 @@ function startEvents() {
 }
 
 async function loadEvents() {
-  if (eventLoading.value) return
+  if (!alive || eventLoading.value) return
   eventLoading.value = true
   eventError.value = ''
   eventsRequested = true
   try {
     const params = new URLSearchParams({ after: String(cursor), limit: String(pageSize) })
     const page = await readApi<EventPage>(`tasks/${encodeURIComponent(props.taskId)}/events?${params}`)
+    if (!alive) return
     for (const event of page.events) addEvent(event)
     hasMore.value = page.events.length === pageSize
     startEvents()
   } catch (failure) {
-    eventError.value = failure instanceof Error ? failure.message : 'Could not load events.'
+    if (alive) eventError.value = failure instanceof Error ? failure.message : 'Could not load events.'
   } finally {
-    eventLoading.value = false
+    if (alive) eventLoading.value = false
   }
 }
 
@@ -149,7 +195,7 @@ onMounted(() => {
   void loadRun()
   statusTimer = window.setInterval(() => {
     if (
-      document.visibilityState === 'visible' && !runLoading.value && source?.readyState !== EventSource.OPEN
+      alive && document.visibilityState === 'visible' && !runLoading.value && source?.readyState !== EventSource.OPEN
       && ['queued', 'starting', 'active', 'stop_requested'].includes(state.value)
     ) {
       void loadRun()
@@ -157,6 +203,7 @@ onMounted(() => {
   }, 5000)
 })
 onBeforeUnmount(() => {
+  alive = false
   window.clearInterval(statusTimer)
   historyOpen = false
   stopEvents()

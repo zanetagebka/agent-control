@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 
 import { readApi, statusLabel } from './read-api'
 import CodexConnection from './CodexConnection.vue'
@@ -35,6 +35,7 @@ const lifecycleError = ref('')
 const savingLifecycle = ref(false)
 const confirmDelete = ref(false)
 const session = useSession()
+let alive = true
 const statuses = [
   'saved', 'queued', 'planned', 'sandbox_ready', 'awaiting_approval',
   'sandbox_failed', 'changes_requested', 'accepted', 'merged', 'rejected', 'closed',
@@ -64,8 +65,10 @@ async function startTask() {
   try {
     const response = await request(`tasks/${encodeURIComponent(taskId)}/start`, { method: 'POST' })
     if (response.status === 401) void session.synchronize()
-    const result = await response.json()
-    if (!response.ok) throw new Error(result.error?.message ?? 'Could not start the task.')
+    const result = await response.json().catch(() => undefined) as { run_id?: unknown; error?: { message?: string } } | undefined
+    if (!alive) return
+    if (!response.ok) throw new Error(result?.error?.message ?? 'Could not start the task.')
+    if (typeof result?.run_id !== 'string' || !result.run_id) throw new Error('Could not start the task.')
     if (task.value?.task_id === taskId) {
       task.value = {
         ...task.value,
@@ -75,11 +78,11 @@ async function startTask() {
       }
     }
   } catch (failure) {
-    if (task.value?.task_id === taskId) {
+    if (alive && task.value?.task_id === taskId) {
       startError.value = failure instanceof Error ? failure.message : 'Could not start the task.'
     }
   } finally {
-    starting.value = false
+    if (alive) starting.value = false
   }
 }
 
@@ -100,17 +103,18 @@ async function changeTask(action: 'close' | 'delete' | 'reopen') {
     if (response.status === 401) void session.synchronize()
     if (!response.ok) {
       const result = await response.json().catch(() => undefined)
+      if (!alive) return
       throw new Error(result?.error?.message ?? 'Could not change the task.')
     }
-    if (task.value?.task_id !== taskId) return
+    if (!alive || task.value?.task_id !== taskId) return
     if (remove) window.location.hash = projectLink(projectId)
     else refresh.value++
   } catch (failure) {
-    if (task.value?.task_id === taskId) {
+    if (alive && task.value?.task_id === taskId) {
       lifecycleError.value = failure instanceof Error ? failure.message : 'Could not change the task.'
     }
   } finally {
-    savingLifecycle.value = false
+    if (alive) savingLifecycle.value = false
   }
 }
 
@@ -124,16 +128,30 @@ watch(
     task.value = null
     tasks.value = []
     try {
-      const { projects: registered } = await readApi<{ projects: Project[] }>('projects')
-      if (!active) return
-      projects.value = registered
-      project.value = registered.find((entry) => entry.project_id === projectId) ?? null
-      if (!projectId) return
+      if (!projectId) {
+        const { projects: registered } = await readApi<{ projects: Project[] }>('projects')
+        if (!active) return
+        projects.value = registered
+        project.value = null
+        return
+      }
+      if (project.value?.project_id !== projectId) {
+        const cached = projects.value.find((entry) => entry.project_id === projectId) ?? null
+        if (cached) {
+          project.value = cached
+        } else {
+          const { projects: registered } = await readApi<{ projects: Project[] }>('projects')
+          if (!active) return
+          projects.value = registered
+          project.value = registered.find((entry) => entry.project_id === projectId) ?? null
+        }
+      }
       if (!project.value) throw new Error('This project is no longer registered on your Mac.')
       if (taskId) {
         const selected = await readApi<Task>(`tasks/${encodeURIComponent(taskId)}`)
+        if (!active) return
         if (selected.project_id !== projectId) throw new Error('This task does not belong to the selected project.')
-        if (active) task.value = selected
+        task.value = selected
       } else {
         const query = taskStatus ? `?status=${encodeURIComponent(taskStatus)}` : ''
         const result = await readApi<{ tasks: Task[] }>(`projects/${encodeURIComponent(projectId)}/tasks${query}`)
@@ -148,6 +166,8 @@ watch(
   },
   { immediate: true },
 )
+
+onBeforeUnmount(() => { alive = false })
 </script>
 
 <template>
