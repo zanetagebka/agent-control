@@ -16,6 +16,31 @@ _TURNS = """
 """
 
 
+_SESSION_ACTIVITY = """
+    SELECT sessions.*, latest.state,
+           COALESCE(latest.created_at, sessions.created_at) AS updated_at,
+           CASE
+               WHEN latest.state = 'waiting_for_decision' AND EXISTS (
+                   SELECT 1 FROM decisions WHERE run_id = latest.run_id AND state = 'open'
+               ) THEN 'decision_required'
+               WHEN sessions.last_seen_run_id IS DISTINCT FROM latest.run_id THEN
+                   CASE
+                       WHEN latest.state IN ('failed', 'outcome_unknown') THEN latest.state
+                       WHEN latest.state = 'finished' AND EXISTS (
+                           SELECT 1 FROM events WHERE run_id = latest.run_id AND type = 'agent.message'
+                       ) THEN 'new_reply'
+                   END
+           END AS inbox_reason
+    FROM project_sessions AS sessions
+    LEFT JOIN LATERAL (
+        SELECT run_id, state, created_at FROM runs
+        WHERE project_id = sessions.project_id AND task_id = sessions.task_id AND state IS NOT NULL
+        ORDER BY created_at DESC, run_id DESC LIMIT 1
+    ) AS latest ON true
+    WHERE sessions.project_id = ANY(%s)
+"""
+
+
 class PostgresConversationStore:
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
@@ -36,52 +61,33 @@ class PostgresConversationStore:
     def list(self, project_ids: list[str], *, offset: int = 0, attention_only: bool = False):
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             return connection.execute(
-                """
-                SELECT sessions.*, latest.state, COALESCE(latest.created_at, sessions.created_at) AS updated_at
-                FROM project_sessions AS sessions
-                LEFT JOIN LATERAL (
-                    SELECT run_id, state, created_at FROM runs
-                    WHERE project_id = sessions.project_id AND task_id = sessions.task_id AND state IS NOT NULL
-                    ORDER BY created_at DESC, run_id DESC LIMIT 1
-                ) AS latest ON true
-                WHERE sessions.project_id = ANY(%s)
-                  AND (NOT %s OR (
-                      sessions.last_seen_run_id IS DISTINCT FROM latest.run_id
-                      AND (
-                          latest.state IN ('failed', 'outcome_unknown')
-                          OR (latest.state = 'finished' AND EXISTS (
-                              SELECT 1 FROM events
-                              WHERE run_id = latest.run_id AND type = 'agent.message'
-                          ))
-                      )
-                  ))
-                ORDER BY updated_at DESC, sessions.session_id DESC
+                "WITH activity AS (" + _SESSION_ACTIVITY + """)
+                SELECT * FROM activity
+                WHERE NOT %s OR inbox_reason IS NOT NULL
+                ORDER BY CASE WHEN %s AND inbox_reason = 'new_reply' THEN 1 ELSE 0 END,
+                         updated_at DESC, session_id DESC
                 LIMIT 51 OFFSET %s
                 """,
-                (project_ids, attention_only, offset),
+                (project_ids, attention_only, attention_only, offset),
             ).fetchall()
 
-    def count_attention(self, project_ids: list[str]) -> int:
-        if not project_ids:
-            return 0
-        with psycopg.connect(self.dsn) as connection:
-            return connection.execute(
-                """
-                SELECT count(*) FROM project_sessions AS sessions
-                JOIN LATERAL (
-                    SELECT run_id, state FROM runs
-                    WHERE project_id = sessions.project_id AND task_id = sessions.task_id AND state IS NOT NULL
-                    ORDER BY created_at DESC, run_id DESC LIMIT 1
-                ) AS latest ON true
-                WHERE sessions.project_id = ANY(%s)
-                  AND sessions.last_seen_run_id IS DISTINCT FROM latest.run_id
-                  AND (latest.state IN ('failed', 'outcome_unknown') OR
-                       (latest.state = 'finished' AND EXISTS (
-                           SELECT 1 FROM events WHERE run_id = latest.run_id AND type = 'agent.message'
-                       )))
-                """,
-                (project_ids,),
-            ).fetchone()[0]
+    def inbox_counts(self, project_ids: list[str]) -> dict[str, int]:
+        action_required = unread_replies = 0
+        if project_ids:
+            with psycopg.connect(self.dsn) as connection:
+                action_required, unread_replies = connection.execute(
+                    "WITH activity AS (" + _SESSION_ACTIVITY + """)
+                    SELECT count(*) FILTER (WHERE inbox_reason <> 'new_reply'),
+                           count(*) FILTER (WHERE inbox_reason = 'new_reply')
+                    FROM activity
+                    """,
+                    (project_ids,),
+                ).fetchone()
+        return {
+            "pending_count": action_required + unread_replies,
+            "action_required_count": action_required,
+            "unread_reply_count": unread_replies,
+        }
 
     def mark_seen(self, session_id: str, run_id: str) -> None:
         with psycopg.connect(self.dsn) as connection:

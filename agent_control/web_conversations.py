@@ -121,7 +121,10 @@ def conversation_routes(
             project = projects[identifier]
             task = task_context(project, row["task_id"])
             if not attention_only or task is not None:
-                sessions.append(view(row, Path(project.load()["repository"]).name, task, project))
+                session = view(row, Path(project.load()["repository"]).name, task, project)
+                if attention_only:
+                    session["inbox_reason"] = row["inbox_reason"]
+                sessions.append(session)
         return {"sessions": sessions, "next_offset": offset + 50 if len(rows) > 50 else None}
 
     def eligible_project_ids():
@@ -138,12 +141,12 @@ def conversation_routes(
     def inbox(offset: int = Query(default=0, ge=0)):
         result = session_page(None, offset, attention_only=True)
         if offset == 0:
-            result["pending_count"] = store.count_attention(eligible_project_ids())
+            result.update(store.inbox_counts(eligible_project_ids()))
         return result
 
     @router.get("/inbox/count")
     def inbox_count():
-        return {"pending_count": store.count_attention(eligible_project_ids())}
+        return store.inbox_counts(eligible_project_ids())
 
     @router.post("/sessions/{session_id}/seen", status_code=204, dependencies=[Depends(require_origin)])
     def mark_seen(session_id: str, body: SeenTurn):

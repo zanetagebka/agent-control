@@ -107,6 +107,11 @@ select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit
   box-shadow: 0 0 0 3px #ffbd6928;
 }
 
+.attention-indicator[data-reason="new_reply"] {
+  background: #8bc5f0;
+  box-shadow: none;
+}
+
 @media (min-width: 700px) {
   .workspace-signed-in { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 2rem; }
   .navigation { display: grid; align-content: start; gap: .3rem; }

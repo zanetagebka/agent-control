@@ -85,7 +85,7 @@ async function updateInboxCount() {
       inboxCount.value = 0
       return
     }
-    if (response.ok) inboxCount.value = (await response.json()).pending_count
+    if (response.ok) inboxCount.value = (await response.json()).action_required_count
   } catch {
     // Keep the last count while the Mac is unreachable.
   }
@@ -151,7 +151,7 @@ onUnmounted(() => {
       >
         {{ name === 'agents' ? 'Agents' : label }}
         <span v-if="name === 'inbox' && inboxCount" class="navigation-count"
-          :aria-label="`${inboxCount} sessions need attention`">{{ inboxCount > 99 ? '99+' : inboxCount }}</span>
+          :aria-label="`${inboxCount} sessions need action`">{{ inboxCount > 99 ? '99+' : inboxCount }}</span>
       </a>
     </nav>
 

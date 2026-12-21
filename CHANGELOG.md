@@ -35,6 +35,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Changed
 
+- **2026-12-21** Separated unread replies from sessions that need action in Inbox and limited the navigation badge to items that need action.
+
 - **2026-12-18** Session details show when a turn is queued, creating a task worktree, preparing its sandbox, running, or finished.
 - **2026-12-18** Render safe HTTP links in agent replies as clickable links and label sandbox-only paths as unavailable from the phone.
 - **2026-12-18** Add a session action to start a task's read-only static preview and open it through a separately configured private HTTPS origin.

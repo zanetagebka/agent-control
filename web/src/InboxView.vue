@@ -7,18 +7,27 @@ type Attention = {
   session_id: string
   project_name: string
   task_description: string
-  state: 'finished' | 'failed' | 'outcome_unknown'
+  inbox_reason: 'new_reply' | 'decision_required' | 'failed' | 'outcome_unknown'
   updated_at: string
 }
 
 const reasons = {
-  finished: 'New reply',
+  new_reply: 'Unread reply',
+  decision_required: 'Decision required',
   failed: 'Turn failed',
   outcome_unknown: 'Check the outcome',
 }
 const sessions = ref<Attention[]>([])
 const nextOffset = ref<number | null>(null)
-const pendingCount = ref(0)
+type InboxPage = {
+  sessions: Attention[]
+  next_offset: number | null
+  action_required_count?: number
+  unread_reply_count?: number
+}
+
+const actionCount = ref(0)
+const unreadCount = ref(0)
 const loading = ref(false)
 const error = ref('')
 let timer: number | undefined
@@ -30,10 +39,11 @@ async function load(offset = 0, background = false) {
   loading.value = true
   if (!background) error.value = ''
   try {
-    const result = await readApi<{ sessions: Attention[]; next_offset: number | null; pending_count?: number }>(`inbox?offset=${offset}`)
+    const result = await readApi<InboxPage>(`inbox?offset=${offset}`)
     sessions.value = offset ? [...sessions.value, ...result.sessions] : result.sessions
     nextOffset.value = result.next_offset
-    if (result.pending_count !== undefined) pendingCount.value = result.pending_count
+    if (result.action_required_count !== undefined) actionCount.value = result.action_required_count
+    if (result.unread_reply_count !== undefined) unreadCount.value = result.unread_reply_count
   } catch (failure) {
     if (!background) error.value = failure instanceof Error ? failure.message : 'Could not load Inbox.'
   } finally {
@@ -60,21 +70,21 @@ onUnmounted(() => {
 <template>
   <section class="panel" :aria-busy="loading">
     <p class="inbox-summary" role="status">
-      {{ pendingCount }} {{ pendingCount === 1 ? 'session needs' : 'sessions need' }} your attention
+      {{ actionCount }} need action · {{ unreadCount }} {{ unreadCount === 1 ? 'unread reply' : 'unread replies' }}
     </p>
     <ul v-if="sessions.length" class="data-list">
       <li v-for="entry in sessions" :key="entry.session_id">
         <a :href="`#sessions/${encodeURIComponent(entry.session_id)}`">
           <span class="inbox-item-title">
             {{ entry.task_description }}
-            <span class="attention-indicator" aria-hidden="true"></span>
+            <span class="attention-indicator" :data-reason="entry.inbox_reason" aria-hidden="true"></span>
           </span>
-          <small>{{ entry.project_name }} · {{ reasons[entry.state] }} · {{ new Date(entry.updated_at).toLocaleString('en-GB') }}</small>
+          <small>{{ entry.project_name }} · {{ reasons[entry.inbox_reason] }} · {{ new Date(entry.updated_at).toLocaleString('en-GB') }}</small>
         </a>
       </li>
     </ul>
     <p v-else-if="loading" role="status">Loading…</p>
-    <p v-else-if="!error">No sessions need your attention.</p>
+    <p v-else-if="!error">No unread replies or sessions that need action.</p>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <button v-if="nextOffset !== null || error" class="secondary-button" type="button" :disabled="loading"
       @click="load(nextOffset ?? 0)">{{ error ? 'Try again' : 'More sessions' }}</button>

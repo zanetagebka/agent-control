@@ -74,7 +74,7 @@ The web app supports owner sign-in, project registration, task submission, task 
 
 ### Inbox
 
-**Inbox** links to sessions with a new agent reply, a failed turn, or an unknown outcome. Open the session to view the result and clear that entry. A later result can bring the session back to Inbox. Blocking questions, permission requests, and review notifications are planned.
+**Inbox** shows unread replies separately from sessions that need action. The navigation badge counts open decisions, failed turns and turns with an unknown outcome. Open a session to read its reply or inspect a failed or unknown result. An open decision stays in Inbox until it is answered or becomes stale. Support for answering agent questions in the PWA is planned.
 
 ### Projects
 
