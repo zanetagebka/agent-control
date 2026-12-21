@@ -24,16 +24,24 @@ class SeenTurn(BaseModel):
     run_id: str = Field(min_length=1, max_length=128)
 
 
+class DecisionAnswer(BaseModel):
+    run_id: str = Field(min_length=1, max_length=128)
+    option_id: str = Field(min_length=1, max_length=128)
+
+
 def conversation_routes(
     runs, registry, folders, host_id, require_origin, failure, *, preview_origin: str | None = None,
 ) -> APIRouter:
     from psycopg.errors import UniqueViolation
 
     from .postgres_conversations import PostgresConversationStore
+    from .postgres_decisions import DecisionStale, InvalidDecisionAnswer, PostgresDecisionStore
+    from .postgres_runs import IdempotencyConflict
     from .postgres_task_attachments import PostgresTaskAttachmentStore
 
     store = PostgresConversationStore(runs.dsn)
     uploads = PostgresTaskAttachmentStore(runs.dsn)
+    decisions = PostgresDecisionStore(runs.dsn)
     router = APIRouter()
 
     def key_from(request: Request) -> str:
@@ -173,9 +181,33 @@ def conversation_routes(
             **view(row, name, task, project),
             "state": turns[0]["state"] if turns and offset == 0 else None,
             "turns": list(reversed(turns[:20])),
+            "decision": (
+                decisions.open_for_run(turns[0]["run_id"])
+                if turns and offset == 0 and turns[0]["state"] == "waiting_for_decision" else None
+            ),
             "next_offset": offset + 20 if len(turns) > 20 else None,
             "can_send": _can_send(task),
         }
+
+    @router.post(
+        "/sessions/{session_id}/decisions/{decision_id}/answer",
+        status_code=204, dependencies=[Depends(require_origin)],
+    )
+    def answer_decision(session_id: str, decision_id: str, body: DecisionAnswer, request: Request):
+        key = key_from(request)
+        row, project = get_session(session_id)
+        task = task_context(project, row["task_id"])
+        run = runs.get_run(body.run_id)
+        if task is None or run is None or (
+            run["project_id"], run["task_id"], run["host_id"]
+        ) != (row["project_id"], task["id"], host_id):
+            raise failure(404, "decision_not_found", "Decision not found in this session.")
+        try:
+            decisions.answer(decision_id, run_id=body.run_id, idempotency_key=key, option_id=body.option_id)
+        except (DecisionStale, IdempotencyConflict):
+            raise failure(409, "decision_stale", "This decision changed. Refresh the session.") from None
+        except InvalidDecisionAnswer:
+            raise failure(422, "invalid_decision_answer", "Choose one of the listed options.") from None
 
     @router.post("/sessions/{session_id}/task", dependencies=[Depends(require_origin)])
     def attach_task(session_id: str, body: SessionTask):

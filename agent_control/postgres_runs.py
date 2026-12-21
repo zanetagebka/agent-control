@@ -262,10 +262,10 @@ class PostgresRunStore:
 
     def set_claimed_run_state(self, run_id: str, worker_id: str, state: str, *, reply: str = "") -> None:
         previous = {
-            "active": ["starting"],
+            "active": ["starting", "waiting_for_decision"],
             "finished": ["active"],
             "failed": ["starting", "active"],
-            "outcome_unknown": ["active"],
+            "outcome_unknown": ["active", "waiting_for_decision"],
         }[state]
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             updated = connection.execute(
@@ -278,6 +278,10 @@ class PostgresRunStore:
             ).fetchone()
             if updated is None:
                 raise RuntimeError("The worker no longer owns this run in the expected state.")
+            if state == "outcome_unknown":
+                connection.execute(
+                    "UPDATE decisions SET state = 'stale' WHERE run_id = %s AND state = 'open'", (run_id,),
+                )
             if state == "finished" and reply:
                 append_event(
                     connection, "agent.message", {"text": reply},
@@ -293,12 +297,15 @@ class PostgresRunStore:
                 """
                 UPDATE runs
                 SET state = CASE WHEN state = 'stop_requested' THEN 'stopped' ELSE 'outcome_unknown' END
-                WHERE host_id = %s AND state IN ('starting', 'active', 'stop_requested')
+                WHERE host_id = %s AND state IN ('starting', 'active', 'waiting_for_decision', 'stop_requested')
                 RETURNING *
                 """,
                 (host_id,),
             ).fetchall()
             for run in interrupted:
+                connection.execute(
+                    "UPDATE decisions SET state = 'stale' WHERE run_id = %s AND state = 'open'", (run["run_id"],),
+                )
                 self._record_run_state(connection, run)
             return len(interrupted)
 

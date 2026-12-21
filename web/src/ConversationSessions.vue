@@ -28,7 +28,18 @@ type Turn = {
   reply: string | null
   state: string
 }
-type Details = Conversation & { turns: Turn[]; next_offset: number | null; can_send: boolean }
+type Decision = {
+  decision_id: string
+  run_id: string
+  question: string
+  options: Record<string, string> | null
+}
+type Details = Conversation & {
+  turns: Turn[]
+  next_offset: number | null
+  can_send: boolean
+  decision: Decision | null
+}
 
 const props = defineProps<{ sessionId: string }>()
 const owner = useSession()
@@ -41,6 +52,8 @@ const turnList = ref<HTMLOListElement | null>(null)
 const projectId = ref('')
 const taskId = ref('')
 const text = ref('')
+const decisionOption = ref('')
+const decisionCard = ref<HTMLFormElement | null>(null)
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
@@ -67,6 +80,16 @@ let loadingDetails = false
 let createKey: string | undefined
 let messageKey: string | undefined
 let seenRun: string | undefined
+let answerKey: string | undefined
+
+watch(() => details.value?.decision?.decision_id, async (id) => {
+  decisionOption.value = ''
+  answerKey = undefined
+  if (id) {
+    await nextTick()
+    decisionCard.value?.scrollIntoView({ block: 'nearest' })
+  }
+}, { flush: 'post' })
 
 watch(
   () => {
@@ -203,6 +226,23 @@ function send() {
   })
 }
 
+function answerDecision() {
+  return action(async () => {
+    const decision = details.value?.decision
+    if (!decision || !decisionOption.value) return
+    answerKey ??= crypto.randomUUID()
+    await post(`${detailsPath()}/decisions/${encodeURIComponent(decision.decision_id)}/answer`, {
+      run_id: decision.run_id,
+      option_id: decisionOption.value,
+    }, answerKey)
+    if (!alive) return
+    if (details.value?.decision?.decision_id === decision.decision_id) {
+      details.value = { ...details.value, decision: null }
+    }
+    await loadDetails()
+  })
+}
+
 function loadOlder() {
   return action(async () => {
     if (older.value === null) return
@@ -328,6 +368,16 @@ onUnmounted(() => {
             <p v-else class="task-status">{{ turn.state === 'queued' ? 'Queued on your Mac' : turn.state === 'starting' ? 'Preparing worktree and sandbox' : turn.state === 'active' ? 'Working in the isolated task sandbox' : statusLabel(turn.state) }}</p>
           </li>
         </ol>
+        <form v-if="details.decision?.options" ref="decisionCard" class="new-task-form" @submit.prevent="answerDecision">
+          <h3>Decision required</h3>
+          <label for="decision-option">{{ details.decision.question }}</label>
+          <select id="decision-option" v-model="decisionOption" required :disabled="busy" @change="answerKey = undefined">
+            <option value="" disabled>Choose an answer</option>
+            <option v-for="(label, value) in details.decision.options" :key="value" :value="value">{{ label }}</option>
+          </select>
+          <p>Without an answer, this turn ends after 15 minutes or when its time limit is reached.</p>
+          <button class="primary-button" type="submit" :disabled="busy || !decisionOption">Send answer</button>
+        </form>
         <form v-if="details.can_send" class="new-task-form" @submit.prevent="send">
           <label for="session-message">Message</label>
           <textarea id="session-message" v-model="text" rows="4" maxlength="4000" required :disabled="busy"

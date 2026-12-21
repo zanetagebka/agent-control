@@ -50,13 +50,17 @@ volume=${AGENT_CODEX_AUTH_VOLUME:-agent-control-codex-auth}
 workspace_mount="type=bind,source=$worktree,target=/workspace"
 
 interactive=false
+attach_stdin=false
 if [ "$#" -eq 1 ] && [ "$1" = "codex" ]; then
   if [ ! -t 0 ] || [ ! -t 1 ]; then
     echo "Interactive Codex requires a terminal on stdin and stdout." >&2
     exit 64
   fi
   interactive=true
+  attach_stdin=true
   set -- codex --no-daemon
+elif [ "${1:-}" = "codex" ] && [ "${2:-}" = "app-server" ]; then
+  attach_stdin=true
 fi
 
 if [ -n "$scope" ]; then
@@ -156,7 +160,7 @@ else
   set -- --mount "$workspace_mount" --workdir /workspace "$image" "$@"
 fi
 
-set -- docker run --rm --init --interactive="$interactive" --tty="$interactive" --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges=true \
+set -- docker run --rm --init --interactive="$attach_stdin" --tty="$interactive" --network "$network" --read-only --cap-drop ALL --security-opt no-new-privileges=true \
   --pids-limit "${AGENT_SANDBOX_PIDS:-256}" --memory "${AGENT_SANDBOX_MEMORY:-2g}" --cpus "${AGENT_SANDBOX_CPUS:-2}" \
   --user "$(id -u):$(id -g)" --env HOME=/home/sandbox --env HTTPS_PROXY="http://$proxy_host:3128" --env HTTP_PROXY="http://$proxy_host:3128" --env NO_PROXY=localhost,127.0.0.1 \
   --tmpfs /tmp:rw,noexec,nosuid,nodev,size=512m \

@@ -126,6 +126,26 @@ class PostgresDecisionStore:
                 (decision_id, run_id),
             ).rowcount == 1
 
+    def selected_option(self, decision_id: str, *, run_id: str) -> str | None:
+        with psycopg.connect(self.dsn) as connection:
+            row = connection.execute(
+                "SELECT answer->>'option_id' FROM decisions WHERE decision_id = %s AND run_id = %s AND state = 'answered'",
+                (decision_id, run_id),
+            ).fetchone()
+            return row[0] if row else None
+
+    def open_for_run(self, run_id: str):
+        with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
+            return connection.execute(
+                """
+                SELECT decisions.decision_id, decisions.run_id, decisions.question, decisions.options
+                FROM decisions JOIN runs USING (run_id)
+                WHERE run_id = %s AND runs.state = 'waiting_for_decision' AND decisions.state = 'open'
+                ORDER BY decisions.created_at, decision_id LIMIT 1
+                """,
+                (run_id,),
+            ).fetchone()
+
     def list_open(self, project_id: str):
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             return connection.execute(

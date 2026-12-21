@@ -192,16 +192,18 @@ def process_next_run(
             reply_file = reply_directory / "reply.txt"
             reply_file.touch(mode=0o600, exist_ok=False)
             codex_home = stack.enter_context(credentials.run_home()) if credentials is not None else None
+            sandbox = "workspace-write" if write_access else "read-only"
+            interactive = (
+                conversation and herdr is None and credentials is not None
+                and os.environ.get("AGC_CODEX_QUESTIONS") == "1"
+            )
+            args = ["app-server", "--listen", "stdio://"] if interactive else [
+                "exec", "--sandbox", sandbox, "--skip-git-repo-check",
+                "--output-last-message", "/task-reply.txt", "--", prompt,
+            ]
             execution = project.agent_command(
-                task_id,
-                run=run,
-                attachment_directory=uploads,
-                reply_file=reply_file,
-                codex_home=codex_home,
-                args=[
-                    "exec", "--sandbox", "workspace-write" if write_access else "read-only",
-                    "--skip-git-repo-check", "--output-last-message", "/task-reply.txt", "--", prompt,
-                ],
+                task_id, run=run, attachment_directory=uploads,
+                reply_file=None if interactive else reply_file, codex_home=codex_home, args=args,
             )
             if credentials is None:
                 login = project.agent_command(task_id, run=run, args=["login", "--device-auth"])
@@ -217,7 +219,13 @@ def process_next_run(
                 return True
             store.set_claimed_run_state(run_id, worker_id, "active")
             started = True
-            if herdr:
+            if interactive:
+                from .codex_questions import run_with_questions
+
+                exit_code, reply = run_with_questions(
+                    execution["command"], prompt, sandbox, store, run_id, worker_id,
+                )
+            elif herdr:
                 def record_terminal(address: str, created_ms: int) -> None:
                     store.bind_herdr_terminal(run_id, worker_id, address, created_ms)
                     print(f"{run_id} is available in Herdr terminal {address}.", flush=True)
@@ -225,7 +233,7 @@ def process_next_run(
                 exit_code = run_in_herdr(herdr, run_id, execution["worktree"], execution["command"], record_terminal)
             else:
                 exit_code = _run_command(execution["command"])
-            if exit_code == 0:
+            if exit_code == 0 and not interactive:
                 try:
                     with reply_file.open("rb") as file:
                         reply = file.read(MAX_OUTPUT_CHARS).decode("utf-8", errors="replace").replace("\x00", "\ufffd").strip()

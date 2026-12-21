@@ -8,6 +8,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Added
 
+- **2026-12-21** Added an opt-in pilot for answering a Codex choice from its session on the phone.
+
 - **2026-12-18** Added a pending session count to the Inbox tab and clear attention indicators for each waiting thread.
 - **2026-12-18** Added Inbox links for unread session replies and turns that failed or have an unknown outcome.
 - **2026-12-18** Added project sessions with task attachment, saved conversations, and follow-up messages in the same task worktree.
