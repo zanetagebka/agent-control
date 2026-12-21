@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
-import { request, useSession } from './session'
+import { isWriteOutcomeUnknown, writeApi } from './read-api'
 
 const props = defineProps<{ projectId: string }>()
 const emit = defineEmits<{ cancel: []; created: [taskId: string] }>()
@@ -9,7 +9,6 @@ const description = ref('')
 const files = ref<File[]>([])
 const saving = ref(false)
 const error = ref('')
-const session = useSession()
 let requestKey: string | undefined
 
 function chooseFiles(event: Event) {
@@ -43,21 +42,24 @@ async function submit() {
   saving.value = true
   try {
     const attachments = await Promise.all(files.value.map(encode))
-    const response = await request(`projects/${encodeURIComponent(props.projectId)}/tasks`, {
+    const task = await writeApi<{ task_id?: unknown }>(`projects/${encodeURIComponent(props.projectId)}/tasks`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': requestKey },
-      body: JSON.stringify({ description: instruction, attachments, start: false }),
-    }, 60_000)
-    if (response.status === 401) void session.synchronize()
-    if (!response.ok) {
-      const failure = await response.json().catch(() => undefined)
-      error.value = failure?.error?.message ?? 'Could not create the task. Try again.'
-      return
+      idempotencyKey: requestKey,
+      body: { description: instruction, attachments, start: false },
+      timeout: 60_000,
+      fallbackError: 'Could not create the task. Try again.',
+      transportError: 'Could not confirm the submission. Retry this form to resume the same request.',
+    })
+    if (typeof task?.task_id !== 'string' || !task.task_id) {
+      throw new Error('Could not create the task. Try again.')
     }
-    const task = await response.json() as { task_id: string }
+    requestKey = undefined
     emit('created', task.task_id)
-  } catch {
-    error.value = 'Could not confirm the submission. Retry this form to resume the same request.'
+  } catch (failure) {
+    if (!isWriteOutcomeUnknown(failure)) requestKey = undefined
+    error.value = failure instanceof Error
+      ? failure.message
+      : 'Could not confirm the submission. Retry this form to resume the same request.'
   } finally {
     saving.value = false
   }

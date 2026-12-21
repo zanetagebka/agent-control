@@ -2,9 +2,10 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { useInboxCount } from './inbox-count'
-import { readApi, statusLabel } from './read-api'
+import LifecycleActions from './LifecycleActions.vue'
+import { isWriteOutcomeUnknown, readApi, statusLabel, writeApi } from './read-api'
 import MessageText from './MessageText.vue'
-import { request, useSession } from './session'
+import { useVisiblePolling } from './use-visible-polling'
 
 type Project = { project_id: string; name: string }
 type Task = { task_id: string; description: string; status: string }
@@ -48,7 +49,6 @@ type Details = Conversation & {
 }
 
 const props = defineProps<{ sessionId: string }>()
-const owner = useSession()
 const inbox = useInboxCount()
 const projects = ref<Project[]>([])
 const sessions = ref<Conversation[]>([])
@@ -65,7 +65,6 @@ const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
 const showClosed = ref(false)
-const confirmDelete = ref(false)
 const page = ref<number | null>(null)
 const older = ref<number | null>(null)
 const pendingStates = ['queued', 'starting', 'active', 'waiting_for_decision', 'stop_requested']
@@ -88,7 +87,6 @@ const currentActivity = computed(() => {
   if (state === 'outcome_unknown') return 'The run stopped before its outcome was confirmed. Check Inbox.'
   return ''
 })
-let timer: number | undefined
 let alive = true
 let syncVersion = 0
 let activeDetailsRequest = 0
@@ -96,20 +94,6 @@ let createAttempt: { projectId: string; key: string } | undefined
 let messageAttempt: { text: string; key: string } | undefined
 let seenRun: string | undefined
 let answerAttempt: { decisionId: string; optionId: string; key: string } | undefined
-
-class PostError extends Error {
-  status?: number
-
-  constructor(message: string, status?: number) {
-    super(message)
-    this.status = status
-  }
-}
-
-function isOutcomeUnknown(failure: unknown): boolean {
-  if (!(failure instanceof PostError) || failure.status === undefined) return true
-  return failure.status >= 500 || failure.status === 408 || failure.status === 429
-}
 
 function updateScrollPosition() {
   const page = document.scrollingElement
@@ -147,19 +131,14 @@ function detailsPath() {
   return `sessions/${encodeURIComponent(props.sessionId)}`
 }
 
-async function post(path: string, body?: unknown, key?: string) {
-  const headers: Record<string, string> = {}
-  if (key) headers['Idempotency-Key'] = key
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
-  const response = await request(path, {
+function post<T = undefined>(path: string, body?: unknown, key?: string) {
+  return writeApi<T>(path, {
     method: 'POST',
-    headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  }, 20_000)
-  if (response.status === 401) void owner.synchronize()
-  const result = await response.json().catch(() => undefined)
-  if (!response.ok) throw new PostError(result?.error?.message ?? 'Could not save your request.', response.status)
-  return result
+    body,
+    idempotencyKey: key,
+    timeout: 20_000,
+    fallbackError: 'Could not save your request.',
+  })
 }
 
 async function loadDetails(options: { force?: boolean } = {}) {
@@ -232,7 +211,6 @@ function changeLifecycle(change: 'close' | 'reopen' | 'delete') {
     await post(`${detailsPath()}/${change}`)
     if (!alive) return
     syncVersion++
-    confirmDelete.value = false
     if (change === 'delete') window.location.hash = '#sessions'
     else await loadDetails({ force: true })
   })
@@ -259,11 +237,15 @@ function create() {
       createAttempt = { projectId: selectedProject, key: crypto.randomUUID() }
     }
     try {
-      const created = await post(`projects/${encodeURIComponent(selectedProject)}/sessions`, undefined, createAttempt.key)
+      const created = await post<{ session_id: string }>(
+        `projects/${encodeURIComponent(selectedProject)}/sessions`,
+        undefined,
+        createAttempt.key,
+      )
       createAttempt = undefined
-      if (alive) window.location.hash = sessionHref(created.session_id)
+      if (alive && created?.session_id) window.location.hash = sessionHref(created.session_id)
     } catch (failure) {
-      if (!isOutcomeUnknown(failure)) createAttempt = undefined
+      if (!isWriteOutcomeUnknown(failure)) createAttempt = undefined
       throw failure
     }
   })
@@ -288,10 +270,10 @@ function send() {
     }
     let accepted: { run_id: string; state: string }
     try {
-      accepted = await post(`${detailsPath()}/messages`, { text: message }, messageAttempt.key)
+      accepted = await post<{ run_id: string; state: string }>(`${detailsPath()}/messages`, { text: message }, messageAttempt.key)
       messageAttempt = undefined
     } catch (failure) {
-      if (!isOutcomeUnknown(failure)) messageAttempt = undefined
+      if (!isWriteOutcomeUnknown(failure)) messageAttempt = undefined
       throw failure
     }
     if (!alive) return
@@ -327,7 +309,7 @@ function answerDecision(optionId: string) {
       }, answerAttempt.key)
       answerAttempt = undefined
     } catch (failure) {
-      if (!isOutcomeUnknown(failure)) answerAttempt = undefined
+      if (!isWriteOutcomeUnknown(failure)) answerAttempt = undefined
       throw failure
     }
     if (!alive) return
@@ -370,9 +352,9 @@ function loadOlder() {
 
 function startPreview() {
   return action(async () => {
-    const result = await post(`${detailsPath()}/preview`)
+    const result = await post<{ url: string }>(`${detailsPath()}/preview`)
     if (!alive) return
-    if (details.value) details.value = { ...details.value, preview_url: result.url }
+    if (details.value && result?.url) details.value = { ...details.value, preview_url: result.url }
   })
 }
 
@@ -391,29 +373,32 @@ async function initialize() {
 }
 
 function refreshVisible() {
-  if (!busy.value && details.value && document.visibilityState === 'visible') {
+  if (!busy.value && details.value) {
     void loadDetails().catch(() => undefined)
   }
 }
 
+useVisiblePolling({
+  intervalMs: 4000,
+  enabled: () => Boolean(props.sessionId),
+  onVisible: refreshVisible,
+  onTick: () => {
+    if (turnPending.value) refreshVisible()
+  },
+})
+
 onMounted(() => {
   void initialize()
   if (props.sessionId) {
-    document.addEventListener('visibilitychange', refreshVisible)
     window.addEventListener('scroll', updateScrollPosition, { passive: true })
     window.addEventListener('resize', updateScrollPosition)
-    timer = window.setInterval(() => {
-      if (turnPending.value) refreshVisible()
-    }, 4000)
   }
 })
 
 onUnmounted(() => {
   alive = false
-  document.removeEventListener('visibilitychange', refreshVisible)
   window.removeEventListener('scroll', updateScrollPosition)
   window.removeEventListener('resize', updateScrollPosition)
-  window.clearInterval(timer)
 })
 </script>
 
@@ -530,22 +515,19 @@ onUnmounted(() => {
       </form>
       <p v-else-if="details.closed">Reopen this session to send another message.</p>
       <p v-else>This task is unavailable for new messages.</p>
-      <div class="task-actions" role="group" aria-label="Manage session">
-        <template v-if="confirmDelete">
-          <p>Delete this session from Sessions and Inbox? The linked task, its files and run history will be kept.</p>
-          <button type="button" class="secondary-button" :disabled="busy || turnPending"
-            @click="changeLifecycle('delete')">Confirm delete</button>
-          <button type="button" class="secondary-button" :disabled="busy" @click="confirmDelete = false">Cancel</button>
-        </template>
-        <template v-else>
-          <button v-if="details.closed" type="button" class="secondary-button" :disabled="busy"
-            @click="changeLifecycle('reopen')">Reopen session</button>
-          <button v-else type="button" class="secondary-button" :disabled="busy || turnPending"
-            @click="changeLifecycle('close')">Close session</button>
-          <button type="button" class="secondary-button" :disabled="busy || turnPending"
-            @click="confirmDelete = true">Delete session</button>
-        </template>
-      </div>
+      <LifecycleActions
+        entity-label="session"
+        aria-label="Manage session"
+        :closed="details.closed"
+        :busy="busy"
+        :can-close="!turnPending"
+        :can-delete="!turnPending"
+        :reset-key="sessionId"
+        delete-warning="Delete this session from Sessions and Inbox? The linked task, its files and run history will be kept."
+        @close="changeLifecycle('close')"
+        @reopen="changeLifecycle('reopen')"
+        @delete="changeLifecycle('delete')"
+      />
     </template>
     <button v-if="!loading && latestTurn && !followingLatest" type="button" class="jump-to-latest"
       aria-label="Jump to latest message" @click="jumpToLatest">

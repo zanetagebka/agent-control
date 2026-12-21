@@ -2,8 +2,7 @@
 import { computed, ref } from 'vue'
 
 import type { AgentSettings, PermissionName } from './agent-permissions'
-import { readApi } from './read-api'
-import { request, useSession } from './session'
+import { ApiError, isWriteOutcomeUnknown, readApi, writeApi } from './read-api'
 
 const props = defineProps<{ agent: AgentSettings }>()
 const settings = ref(props.agent)
@@ -56,37 +55,45 @@ async function save() {
   error.value = ''
   notice.value = ''
   try {
-    const response = await request(path, {
+    const result = await writeApi<{ permissions_version?: unknown }>(path, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': change.key },
-      body: JSON.stringify({ expected_version: change.version, changes: { worktree_write: change.allowWrite } }),
+      idempotencyKey: change.key,
+      body: { expected_version: change.version, changes: { worktree_write: change.allowWrite } },
+      timeout: 6000,
+      fallbackError: 'Could not save this permission.',
     })
-    if (response.status >= 500) throw new Error('Save outcome unknown')
-    if (response.ok) {
-      const result = await response.json() as { permissions_version: number }
-      settings.value = {
-        ...settings.value,
-        permissions_version: result.permissions_version,
-        permissions: {
-          ...settings.value.permissions,
-          worktree_write: { ...settings.value.permissions.worktree_write, enabled: change.allowWrite },
-        },
-      }
-      notice.value = 'Saved for new runs.'
-    } else if (response.status === 409) {
-      needsRefresh.value = true
-      error.value = 'Permissions changed on the Mac. Reload before editing again.'
-    } else if (response.status === 401) {
-      error.value = 'Your session expired. Sign in again.'
-      void useSession().synchronize()
-    } else {
-      error.value = 'Could not save this permission.'
+    if (typeof result?.permissions_version !== 'number') {
+      throw new ApiError('Save outcome unknown', { status: 500 })
     }
+    settings.value = {
+      ...settings.value,
+      permissions_version: result.permissions_version,
+      permissions: {
+        ...settings.value.permissions,
+        worktree_write: { ...settings.value.permissions.worktree_write, enabled: change.allowWrite },
+      },
+    }
+    notice.value = 'Saved for new runs.'
     pending = undefined
     retry.value = false
-  } catch {
-    retry.value = true
-    error.value = 'Could not confirm the save. Check the connection and retry.'
+  } catch (failure) {
+    if (isWriteOutcomeUnknown(failure)) {
+      retry.value = true
+      error.value = 'Could not confirm the save. Check the connection and retry.'
+    } else if (failure instanceof ApiError && failure.status === 409) {
+      needsRefresh.value = true
+      pending = undefined
+      retry.value = false
+      error.value = 'Permissions changed on the Mac. Reload before editing again.'
+    } else if (failure instanceof ApiError && failure.status === 401) {
+      pending = undefined
+      retry.value = false
+      error.value = 'Your session expired. Sign in again.'
+    } else {
+      pending = undefined
+      retry.value = false
+      error.value = 'Could not save this permission.'
+    }
   } finally {
     saving.value = false
   }

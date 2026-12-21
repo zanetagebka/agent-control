@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, ref } from 'vue'
 
+import { ApiError, writeApi } from './read-api'
 import { request, useSession } from './session'
+import { useVisiblePolling } from './use-visible-polling'
 
 type Connection = {
   status: 'connected' | 'connecting' | 'sign_in_required'
@@ -17,7 +19,6 @@ const mutating = ref(false)
 const error = ref('')
 const copied = ref(false)
 const privateProject = ref(false)
-let timer: number | undefined
 let alive = true
 let activePollVersion = 0
 let requestVersion = 0
@@ -75,31 +76,19 @@ async function runAction(method: 'POST' | 'DELETE') {
   error.value = ''
   let shouldRefresh = false
   try {
-    const response = await request(connectionPath(), {
+    const result = await writeApi<Connection | undefined>(connectionPath(), {
       method,
-      ...(method === 'POST' && {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ private_project: privateProject.value }),
-      }),
-    }, 35_000)
+      body: method === 'POST' ? { private_project: privateProject.value } : undefined,
+      timeout: 35_000,
+      fallbackError: 'Could not reach the Codex connection.',
+      transportError: 'Could not reach the Mac.',
+    })
     if (!alive || version !== requestVersion) return
-    if (response.status === 401) void session.synchronize()
-    if (response.status === 404) {
-      supported.value = false
-      return
-    }
-    if (!response.ok) {
-      const failure = await response.json().catch(() => undefined)
-      if (!alive || version !== requestVersion) return
-      throw new Error(failure?.error?.message ?? 'Could not reach the Codex connection.')
-    }
     if (method === 'DELETE') {
       copied.value = false
       connection.value = undefined
       shouldRefresh = true
     } else {
-      const result = await response.json().catch(() => undefined) as Connection | undefined
-      if (!alive || version !== requestVersion) return
       if (!result) throw new Error('Could not reach the Codex connection.')
       if (result.challenge?.code !== connection.value?.challenge?.code) copied.value = false
       connection.value = result
@@ -107,6 +96,10 @@ async function runAction(method: 'POST' | 'DELETE') {
     }
   } catch (failure) {
     if (!alive || version !== requestVersion) return
+    if (failure instanceof ApiError && failure.status === 404) {
+      supported.value = false
+      return
+    }
     error.value = failure instanceof Error ? failure.message : 'Could not reach the Mac.'
   } finally {
     mutating.value = false
@@ -125,23 +118,20 @@ async function copyCode() {
   }
 }
 
-onMounted(() => {
-  void loadStatus()
-  timer = window.setInterval(() => {
-    if (
-      alive && !mutating.value && connection.value?.status === 'connecting'
-      && document.visibilityState === 'visible'
-    ) {
+useVisiblePolling({
+  intervalMs: 2500,
+  onMount: () => void loadStatus(),
+  onTick: () => {
+    if (alive && !mutating.value && connection.value?.status === 'connecting') {
       void loadStatus()
     }
-  }, 2500)
+  },
 })
 
 onBeforeUnmount(() => {
   alive = false
   requestVersion++
   abortRead()
-  window.clearInterval(timer)
 })
 </script>
 

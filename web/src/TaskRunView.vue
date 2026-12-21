@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 
-import { readApi, statusLabel } from './read-api'
-import { request, useSession } from './session'
+import { readApi, statusLabel, writeApi } from './read-api'
+import { useSession } from './session'
+import { useVisiblePolling } from './use-visible-polling'
 
 type Run = { state: string; reply: string | null; can_retry: boolean }
 type TaskEvent = { event_cursor: string; run_id: string | null; type: string; created_at: string; data: { state?: string; text?: string } }
@@ -71,12 +72,14 @@ async function retryRun() {
   retryError.value = ''
   try {
     const url = `tasks/${encodeURIComponent(props.taskId)}/runs/${encodeURIComponent(props.runId)}/retry`
-    const response = await request(url, { method: 'POST' })
-    if (response.status === 401) void session.synchronize()
-    const result = await response.json().catch(() => undefined) as { run_id?: unknown; error?: { message?: string } } | undefined
+    const result = await writeApi<{ run_id?: unknown }>(url, {
+      method: 'POST',
+      timeout: 6000,
+      fallbackError: 'Could not retry the run.',
+    })
     if (!alive) return
-    if (!response.ok || typeof result?.run_id !== 'string' || !result.run_id) {
-      throw new Error(result?.error?.message ?? 'Could not retry the run.')
+    if (typeof result?.run_id !== 'string' || !result.run_id) {
+      throw new Error('Could not retry the run.')
     }
     emit('retried', result.run_id)
   } catch (failure) {
@@ -190,21 +193,21 @@ function openHistory(event: Event) {
   else startEvents()
 }
 
-let statusTimer: number | undefined
-onMounted(() => {
-  void loadRun()
-  statusTimer = window.setInterval(() => {
+useVisiblePolling({
+  intervalMs: 5000,
+  onMount: () => void loadRun(),
+  onTick: () => {
     if (
-      alive && document.visibilityState === 'visible' && !runLoading.value && source?.readyState !== EventSource.OPEN
+      alive && !runLoading.value && source?.readyState !== EventSource.OPEN
       && ['queued', 'starting', 'active', 'stop_requested'].includes(state.value)
     ) {
       void loadRun()
     }
-  }, 5000)
+  },
 })
+
 onBeforeUnmount(() => {
   alive = false
-  window.clearInterval(statusTimer)
   historyOpen = false
   stopEvents()
 })

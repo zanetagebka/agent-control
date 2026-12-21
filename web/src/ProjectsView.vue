@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 
-import { readApi, statusLabel } from './read-api'
+import { readApi, statusLabel, writeApi } from './read-api'
 import CodexConnection from './CodexConnection.vue'
+import LifecycleActions from './LifecycleActions.vue'
 import NewTaskForm from './NewTaskForm.vue'
 import TaskRunView from './TaskRunView.vue'
-import { request, useSession } from './session'
 
 type Project = { project_id: string; name: string }
 type Task = {
@@ -33,8 +33,6 @@ const starting = ref(false)
 const startError = ref('')
 const lifecycleError = ref('')
 const savingLifecycle = ref(false)
-const confirmDelete = ref(false)
-const session = useSession()
 let alive = true
 const statuses = [
   'saved', 'queued', 'planned', 'sandbox_ready', 'awaiting_approval',
@@ -54,7 +52,6 @@ watch(() => [props.projectId, props.taskId], () => {
   creating.value = false
   startError.value = ''
   lifecycleError.value = ''
-  confirmDelete.value = false
 })
 
 async function startTask() {
@@ -63,11 +60,12 @@ async function startTask() {
   starting.value = true
   startError.value = ''
   try {
-    const response = await request(`tasks/${encodeURIComponent(taskId)}/start`, { method: 'POST' })
-    if (response.status === 401) void session.synchronize()
-    const result = await response.json().catch(() => undefined) as { run_id?: unknown; error?: { message?: string } } | undefined
+    const result = await writeApi<{ run_id?: unknown }>(`tasks/${encodeURIComponent(taskId)}/start`, {
+      method: 'POST',
+      timeout: 6000,
+      fallbackError: 'Could not start the task.',
+    })
     if (!alive) return
-    if (!response.ok) throw new Error(result?.error?.message ?? 'Could not start the task.')
     if (typeof result?.run_id !== 'string' || !result.run_id) throw new Error('Could not start the task.')
     if (task.value?.task_id === taskId) {
       task.value = {
@@ -99,13 +97,11 @@ async function changeTask(action: 'close' | 'delete' | 'reopen') {
   try {
     const path = `tasks/${encodeURIComponent(taskId)}`
     const remove = action === 'delete'
-    const response = await request(remove ? path : `${path}/${action}`, { method: remove ? 'DELETE' : 'POST' }, 20_000)
-    if (response.status === 401) void session.synchronize()
-    if (!response.ok) {
-      const result = await response.json().catch(() => undefined)
-      if (!alive) return
-      throw new Error(result?.error?.message ?? 'Could not change the task.')
-    }
+    await writeApi(remove ? path : `${path}/${action}`, {
+      method: remove ? 'DELETE' : 'POST',
+      timeout: 20_000,
+      fallbackError: 'Could not change the task.',
+    })
     if (!alive || task.value?.task_id !== taskId) return
     if (remove) window.location.hash = projectLink(projectId)
     else refresh.value++
@@ -207,25 +203,19 @@ onBeforeUnmount(() => { alive = false })
       <TaskRunView
         v-if="task.run_id" :key="task.run_id" :task-id="task.task_id" :run-id="task.run_id" @retried="showRetried"
       />
-      <div v-if="task.can_manage" class="task-actions">
-        <template v-if="confirmDelete">
-          <p>Remove this task from the project list? Its files and run history will be retained on the Mac.</p>
-          <button class="secondary-button" type="button" :disabled="savingLifecycle" @click="changeTask('delete')">Confirm delete</button>
-          <button class="secondary-button" type="button" :disabled="savingLifecycle" @click="confirmDelete = false">Cancel</button>
-        </template>
-        <template v-else>
-          <button
-            v-if="task.status !== 'closed'" class="secondary-button" type="button"
-            :disabled="savingLifecycle || starting" @click="changeTask('close')"
-          >Close task</button>
-          <button
-            v-else class="secondary-button" type="button" :disabled="savingLifecycle" @click="changeTask('reopen')"
-          >Reopen task</button>
-          <button
-            class="secondary-button" type="button" :disabled="savingLifecycle || starting" @click="confirmDelete = true"
-          >Delete task</button>
-        </template>
-      </div>
+      <LifecycleActions
+        v-if="task.can_manage"
+        entity-label="task"
+        :closed="task.status === 'closed'"
+        :busy="savingLifecycle"
+        :can-close="!starting"
+        :can-delete="!starting"
+        :reset-key="`${projectId}:${taskId}`"
+        delete-warning="Remove this task from the project list? Its files and run history will be retained on the Mac."
+        @close="changeTask('close')"
+        @reopen="changeTask('reopen')"
+        @delete="changeTask('delete')"
+      />
       <p v-if="lifecycleError" class="error" role="alert">{{ lifecycleError }}</p>
     </template>
     <template v-else-if="projectId">

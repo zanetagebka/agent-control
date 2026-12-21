@@ -8,6 +8,7 @@ import { useInboxCount } from './inbox-count'
 import InboxView from './InboxView.vue'
 import ProjectsView from './ProjectsView.vue'
 import { useSession } from './session'
+import { useVisiblePolling } from './use-visible-polling'
 
 const screens = {
   home: 'Home',
@@ -24,7 +25,6 @@ const screen = ref<Screen>('home')
 const projectId = ref('')
 const taskId = ref('')
 const conversationId = ref('')
-let countTimer: number | undefined
 const addingProject = computed(() => screen.value === 'projects' && projectId.value === 'add' && !taskId.value)
 const pageTitle = computed(() => {
   if (addingProject.value) return 'Add project'
@@ -69,16 +69,18 @@ async function navigate() {
   heading.value?.focus()
 }
 
-function onVisible() {
-  if (document.visibilityState === 'visible') {
-    void session.synchronize()
-    void inbox.refresh()
-  }
-}
-
 function refreshInboxCount() {
   void inbox.refresh()
 }
+
+useVisiblePolling({
+  intervalMs: 10_000,
+  onTick: refreshInboxCount,
+  onVisible: () => {
+    void session.synchronize()
+    void inbox.refresh()
+  },
+})
 
 watch(
   () => session.authenticated,
@@ -102,21 +104,17 @@ async function login() {
 onMounted(() => {
   updateScreen()
   void session.synchronize()
-  countTimer = window.setInterval(refreshInboxCount, 10000)
   window.addEventListener('hashchange', navigate)
   window.addEventListener('online', session.synchronize)
   window.addEventListener('offline', session.markOffline)
-  document.addEventListener('visibilitychange', onVisible)
   window.addEventListener('hashchange', refreshInboxCount)
 })
 
 onUnmounted(() => {
-  window.clearInterval(countTimer)
   window.removeEventListener('hashchange', navigate)
   window.removeEventListener('hashchange', refreshInboxCount)
   window.removeEventListener('online', session.synchronize)
   window.removeEventListener('offline', session.markOffline)
-  document.removeEventListener('visibilitychange', onVisible)
 })
 </script>
 

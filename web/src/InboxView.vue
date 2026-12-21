@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onUnmounted, ref } from 'vue'
 
 import { useInboxCount } from './inbox-count'
 import { readApi } from './read-api'
+import { useVisiblePolling } from './use-visible-polling'
 
 type Attention = {
   session_id: string
@@ -33,16 +34,17 @@ const actionCount = ref(0)
 const unreadCount = ref(0)
 const loading = ref(false)
 const error = ref('')
-let timer: number | undefined
+let alive = true
 let paging = false
 
 async function load(offset = 0, background = false) {
-  if (loading.value) return
+  if (!alive || loading.value) return
   if (offset > 0) paging = true
   loading.value = true
   if (!background) error.value = ''
   try {
     const result = await readApi<InboxPage>(`inbox?offset=${offset}`)
+    if (!alive) return
     sessions.value = offset ? [...sessions.value, ...result.sessions] : result.sessions
     nextOffset.value = result.next_offset
     if (result.action_required_count !== undefined) {
@@ -51,25 +53,25 @@ async function load(offset = 0, background = false) {
     }
     if (result.unread_reply_count !== undefined) unreadCount.value = result.unread_reply_count
   } catch (failure) {
-    if (!background) error.value = failure instanceof Error ? failure.message : 'Could not load Inbox.'
+    if (alive && !background) error.value = failure instanceof Error ? failure.message : 'Could not load Inbox.'
   } finally {
-    loading.value = false
+    if (alive) loading.value = false
   }
 }
 
 function refreshVisible() {
-  if (!paging && !error.value && document.visibilityState === 'visible') void load(0, true)
+  if (!paging && !error.value) void load(0, true)
 }
 
-onMounted(() => {
-  void load()
-  timer = window.setInterval(refreshVisible, 10000)
-  document.addEventListener('visibilitychange', refreshVisible)
+useVisiblePolling({
+  intervalMs: 10_000,
+  onMount: () => void load(),
+  onTick: refreshVisible,
+  onVisible: refreshVisible,
 })
 
 onUnmounted(() => {
-  window.clearInterval(timer)
-  document.removeEventListener('visibilitychange', refreshVisible)
+  alive = false
 })
 </script>
 

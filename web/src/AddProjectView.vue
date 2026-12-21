@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 
+import { writeApi } from './read-api'
 import { request, useSession } from './session'
 
 type Folder = {
@@ -39,20 +40,19 @@ async function addProject() {
   loading.value = true
   error.value = ''
   try {
-    const response = await request('projects', {
+    const project = await writeApi<{ project_id?: unknown }>('projects', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path: folder.value.path }),
+      body: { path: folder.value.path },
+      timeout: 6000,
+      fallbackError: 'This repository could not be added. Choose a Git repository inside the approved working folder.',
     })
-    if (response.status === 401) void session.synchronize()
-    if (!response.ok) {
+    if (typeof project?.project_id !== 'string' || !project.project_id) {
       error.value = 'This repository could not be added. Choose a Git repository inside the approved working folder.'
       return
     }
-    const project = await response.json() as { project_id: string }
     window.location.hash = `projects/${encodeURIComponent(project.project_id)}`
-  } catch {
-    error.value = 'Cannot reach your Mac. Check Tailscale and try again.'
+  } catch (failure) {
+    error.value = failure instanceof Error ? failure.message : 'Cannot reach your Mac. Check Tailscale and try again.'
   } finally {
     loading.value = false
   }
