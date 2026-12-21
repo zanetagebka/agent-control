@@ -58,6 +58,10 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Fixed
 
+- **2026-12-21** Coordinated session polling, pagination continuity, optimistic turns, and retry idempotency keys in the PWA.
+- **2026-12-21** Prevented background Codex connection polling from blocking Connect or Cancel actions and aborted in-flight reads on unmount.
+- **2026-12-21** Synchronized the Inbox navigation badge on sign-in, sign-out, and read receipts, and fixed timer cleanup on unmount.
+- **2026-12-21** Hardened Projects task-start error handling, avoided redundant project registry fetches, and made task SSE parsing resilient to malformed frames and large cursors.
 - **2026-12-21** Require all configured offline checks for the current review, keep review versions stable across Git diff settings, and merge the verified Git tree.
 
 - **2026-12-18** Fixed repeated Git path errors when Codex starts in a managed worktree sandbox.
