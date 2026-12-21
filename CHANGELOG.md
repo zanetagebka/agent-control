@@ -8,7 +8,11 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Added
 
+- **2026-12-21** Added closing, reopening and deleting project sessions from the phone.
+
 - **2026-12-21** Added worktree write requests in Codex sessions, with an explicit restart after permission changes.
+
+- **2026-12-21** Added project conversations that start without selecting an existing task.
 
 - **2026-12-21** Added an opt-in pilot for answering a Codex choice from its session on the phone.
 

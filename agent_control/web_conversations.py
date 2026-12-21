@@ -60,11 +60,14 @@ def conversation_routes(
         except (OSError, ValueError):
             raise failure(409, "project_unavailable", "This project is outside the approved folder or unavailable.") from None
 
-    def get_session(session_id: str):
+    def get_session(session_id: str, *, require_open: bool = False):
         row = store.get(session_id)
         if row is None:
             raise failure(404, "session_not_found", "Session not found.")
-        return row, get_project(row["project_id"])
+        project = get_project(row["project_id"])
+        if require_open and row.get("lifecycle") == "closed":
+            raise failure(409, "session_closed", "Reopen this session before continuing.")
+        return row, project
 
     def task_context(project, task_id: str | None):
         if task_id is None:
@@ -96,6 +99,7 @@ def conversation_routes(
             "session_id": row["session_id"],
             "project_id": project_id,
             "project_name": name,
+            "closed": row.get("lifecycle") == "closed",
             "task_attached": row["task_id"] is not None,
             "task_id": f"{project_id}:{task['id']}" if task else None,
             "task_description": task["description"] if task else None,
@@ -111,14 +115,14 @@ def conversation_routes(
             "updated_at": row.get("updated_at", row.get("created_at")),
         }
 
-    def session_page(project_id: str | None, offset: int, *, attention_only: bool = False):
+    def session_page(project_id: str | None, offset: int, *, attention_only: bool = False, closed: bool = False):
         entries, _ = registry.list()
         eligible = [
             entry["project_id"] for entry in entries
             if (project_id is None or entry["project_id"] == project_id)
             and Path(entry["repository"]).is_relative_to(folders.root)
         ]
-        rows = store.list(eligible, offset=offset, attention_only=attention_only) if eligible else []
+        rows = store.list(eligible, offset=offset, attention_only=attention_only, closed=closed) if eligible else []
         projects = {}
         sessions = []
         for row in rows[:50]:
@@ -144,8 +148,8 @@ def conversation_routes(
         ]
 
     @router.get("/sessions")
-    def list_sessions(project_id: str | None = None, offset: int = Query(default=0, ge=0)):
-        return session_page(project_id, offset)
+    def list_sessions(project_id: str | None = None, offset: int = Query(default=0, ge=0), closed: bool = False):
+        return session_page(project_id, offset, closed=closed)
 
     @router.get("/inbox")
     def inbox(offset: int = Query(default=0, ge=0)):
@@ -194,8 +198,29 @@ def conversation_routes(
             "turns": list(reversed(turns[:20])),
             "decision": decision,
             "next_offset": offset + 20 if len(turns) > 20 else None,
-            "can_send": _can_send(task),
+            "can_send": row.get("lifecycle") != "closed" and (row["task_id"] is None or _can_send(task)),
         }
+
+    def change_lifecycle(session_id: str, lifecycle: str):
+        with store.lock_session(session_id):
+            row, _ = get_session(session_id)
+            if lifecycle != "open" and row["task_id"] is not None and runs.has_pending_task_run(
+                row["project_id"], row["task_id"],
+            ):
+                raise failure(409, "session_busy", "Wait for the current agent turn to finish.")
+            store.set_lifecycle(session_id, lifecycle)
+
+    @router.post("/sessions/{session_id}/close", status_code=204, dependencies=[Depends(require_origin)])
+    def close_session(session_id: str):
+        change_lifecycle(session_id, "closed")
+
+    @router.post("/sessions/{session_id}/reopen", status_code=204, dependencies=[Depends(require_origin)])
+    def reopen_session(session_id: str):
+        change_lifecycle(session_id, "open")
+
+    @router.post("/sessions/{session_id}/delete", status_code=204, dependencies=[Depends(require_origin)])
+    def delete_session(session_id: str):
+        change_lifecycle(session_id, "deleted")
 
     @router.post(
         "/sessions/{session_id}/decisions/{decision_id}/answer",
@@ -219,15 +244,16 @@ def conversation_routes(
 
     @router.post("/sessions/{session_id}/task", dependencies=[Depends(require_origin)])
     def attach_task(session_id: str, body: SessionTask):
-        row, project = get_session(session_id)
         project_id, _, task_id = body.task_id.partition(":")
-        if project_id != row["project_id"]:
-            raise failure(404, "task_not_found", "Choose a task from this project.")
         try:
-            with project.locked_task(task_id) as task:
-                if task["status"] == "deleted":
-                    raise KeyError(task_id)
-                attached = store.attach(session_id, project_id, task_id)
+            with store.lock_session(session_id):
+                row, project = get_session(session_id, require_open=True)
+                if project_id != row["project_id"]:
+                    raise failure(404, "task_not_found", "Choose a task from this project.")
+                with project.locked_task(task_id) as task:
+                    if task["status"] == "deleted":
+                        raise KeyError(task_id)
+                    attached = store.attach(session_id, project_id, task_id)
         except (KeyError, ValueError):
             raise failure(404, "task_not_found", "Task not found.") from None
         except UniqueViolation:
@@ -240,7 +266,7 @@ def conversation_routes(
     def start_preview(session_id: str):
         if preview_origin is None:
             raise failure(503, "preview_unavailable", "Configure a separate private AGC_PREVIEW_ORIGIN to open previews.")
-        row, project = get_session(session_id)
+        row, project = get_session(session_id, require_open=True)
         task = task_context(project, row["task_id"])
         if task is None or not task.get("worktree"):
             raise failure(409, "preview_not_ready", "The task worktree is not ready yet.")
@@ -255,16 +281,28 @@ def conversation_routes(
         store.enable_preview(session_id)
         return {"url": f"{preview_origin}/", "port": result["port"]}
 
+    def attach_session_workspace(session_id: str, project, project_id: str, text: str) -> str:
+        # A stable ID lets the next attempt recover if the API stopped after creating the task.
+        fingerprint = sha256(f"agent-control:session-task:{session_id}".encode()).hexdigest()
+        task_id = f"task-{fingerprint[:32]}"
+        title = text.splitlines()[0][:120].strip()
+        project.create(title, agent=MANAGED_AGENT_ADAPTER, submission=(task_id, fingerprint))
+        if store.attach(session_id, project_id, task_id) is None:
+            raise failure(409, "session_already_attached", "The session changed. Refresh and try again.")
+        return task_id
+
     @router.post("/sessions/{session_id}/messages", status_code=202, dependencies=[Depends(require_origin)])
     def send_message(session_id: str, body: SessionMessage, request: Request):
         key = key_from(request)
         text = body.text.strip()
         if not text or "\x00" in text:
             raise failure(422, "invalid_message", "Enter a message.")
-        row, project = get_session(session_id)
+        with store.lock_session(session_id):
+            return queue_message(session_id, text, key)
+
+    def queue_message(session_id: str, text: str, key: str):
+        row, project = get_session(session_id, require_open=True)
         project_id, task_id = row["project_id"], row["task_id"]
-        if task_id is None:
-            raise failure(409, "task_required", "Attach a task before sending a message.")
         scope = f"owner:message:{session_id}"
 
         def replay():
@@ -278,6 +316,8 @@ def conversation_routes(
                 raise failure(409, "session_busy", "Wait for the current turn to finish.")
 
         run = replay()
+        if run is None and task_id is None:
+            task_id = attach_session_workspace(session_id, project, project_id, text)
         if run is None and runs.has_pending_task_run(project_id, task_id):
             run = replay()
             if run is None:

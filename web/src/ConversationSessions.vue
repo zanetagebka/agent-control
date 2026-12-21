@@ -11,6 +11,7 @@ type Conversation = {
   session_id: string
   project_id: string
   project_name: string
+  closed: boolean
   task_attached: boolean
   task_id: string | null
   task_description: string | null
@@ -53,13 +54,16 @@ const tasks = ref<Task[]>([])
 const details = ref<Details>()
 const turns = ref<Turn[]>([])
 const turnList = ref<HTMLOListElement | null>(null)
+const decisionCard = ref<HTMLElement | null>(null)
+const latestTurn = computed(() => turns.value.at(-1))
 const projectId = ref('')
 const taskId = ref('')
 const text = ref('')
-const decisionCard = ref<HTMLElement | null>(null)
 const loading = ref(true)
 const busy = ref(false)
 const error = ref('')
+const showClosed = ref(false)
+const confirmDelete = ref(false)
 const page = ref<number | null>(null)
 const older = ref<number | null>(null)
 const pendingStates = ['queued', 'starting', 'active', 'waiting_for_decision', 'stop_requested']
@@ -173,11 +177,24 @@ async function loadDetails() {
   }
 }
 
-async function loadList(offset = 0) {
-  const result = await readApi<{ sessions: Conversation[]; next_offset: number | null }>(`sessions?offset=${offset}`)
+async function loadList(offset = 0, closed = showClosed.value) {
+  const result = await readApi<{ sessions: Conversation[]; next_offset: number | null }>(
+    `sessions?offset=${offset}&closed=${closed}`,
+  )
   if (!alive) return
+  showClosed.value = closed
   sessions.value = offset ? [...sessions.value, ...result.sessions] : result.sessions
   page.value = result.next_offset
+}
+
+function changeLifecycle(change: 'close' | 'reopen' | 'delete') {
+  return action(async () => {
+    await post(`${detailsPath()}/${change}`)
+    if (!alive) return
+    confirmDelete.value = false
+    if (change === 'delete') window.location.hash = '#sessions'
+    else await loadDetails()
+  })
 }
 
 async function action(work: () => Promise<void>) {
@@ -321,6 +338,12 @@ onUnmounted(() => {
         <button class="primary-button" type="submit" :disabled="busy || !projectId">Create session</button>
       </form>
       <h2>Project sessions</h2>
+      <div class="task-actions" role="group" aria-label="Filter sessions">
+        <button class="secondary-button" type="button" :disabled="busy" :aria-pressed="!showClosed"
+          @click="action(() => loadList(0, false))">Open</button>
+        <button class="secondary-button" type="button" :disabled="busy" :aria-pressed="showClosed"
+          @click="action(() => loadList(0, true))">Closed</button>
+      </div>
       <ul v-if="sessions.length" class="data-list">
         <li v-for="entry in sessions" :key="entry.session_id">
           <a :href="sessionHref(entry.session_id)">
@@ -329,7 +352,7 @@ onUnmounted(() => {
           </a>
         </li>
       </ul>
-      <p v-else>No sessions yet.</p>
+      <p v-else>{{ showClosed ? 'No closed sessions.' : 'No open sessions.' }}</p>
       <button v-if="page !== null" class="secondary-button" type="button" :disabled="busy"
         @click="action(() => loadList(page ?? 0))">More sessions</button>
     </template>
@@ -338,18 +361,18 @@ onUnmounted(() => {
       <h2>{{ details.task_description ?? 'New session' }}</h2>
       <section v-if="details.task_attached" class="session-progress" :data-state="details.state ?? 'idle'"
         role="status" aria-live="polite">
-        <strong>{{ currentActivity || 'Ready. Sending a message will start the agent.' }}</strong>
+        <strong>{{ details.closed ? 'Session closed.' : currentActivity || 'Ready. Sending a message will start the agent.' }}</strong>
         <p v-if="!details.worktree_ready">The first message creates a separate Git worktree for this task.</p>
         <p v-else-if="details.branch">Task branch {{ details.branch }}</p>
-        <p v-if="turns.at(-1)?.worktree_write !== undefined">
-          Worktree access for this turn: {{ turns.at(-1)?.worktree_write ? 'Read and write' : 'Read-only' }}.
+        <p v-if="latestTurn?.worktree_write !== undefined">
+          Worktree access for this turn: {{ latestTurn.worktree_write ? 'Read and write' : 'Read-only' }}.
         </p>
         <p v-if="turnPending">Your next message is available after this turn finishes.</p>
       </section>
       <div v-if="details.preview_url || details.can_preview" class="session-preview">
         <a v-if="details.preview_url" class="primary-button" :href="details.preview_url"
           target="_blank" rel="noopener noreferrer">Open preview</a>
-        <button v-else class="secondary-button" type="button" :disabled="busy || turnPending" @click="startPreview">
+        <button v-else-if="!details.closed" class="secondary-button" type="button" :disabled="busy || turnPending" @click="startPreview">
           {{ busy ? 'Starting preview…' : 'Start preview' }}
         </button>
         <small v-if="details.preview_url">Preview is served from this task's read-only build.</small>
@@ -357,15 +380,18 @@ onUnmounted(() => {
       <p v-else-if="details.has_static_build && !details.preview_configured" class="session-preview-note">
         To open previews on your phone, configure a separate private HTTPS origin with AGC_PREVIEW_ORIGIN.
       </p>
-      <form v-if="!details.task_attached" class="new-task-form" @submit.prevent="attach">
-        <label for="session-task">Task</label>
-        <select id="session-task" v-model="taskId" required :disabled="busy">
-          <option value="" disabled>Choose a task</option>
-          <option v-for="task in tasks" :key="task.task_id" :value="task.task_id">{{ task.description }}</option>
-        </select>
-        <button class="primary-button" type="submit" :disabled="busy || !taskId">Attach task</button>
-      </form>
-      <template v-else>
+      <details v-if="!details.closed && !details.task_attached && tasks.length">
+        <summary>Attach an existing task</summary>
+        <form class="new-task-form" @submit.prevent="attach">
+          <label for="session-task">Task</label>
+          <select id="session-task" v-model="taskId" required :disabled="busy">
+            <option value="" disabled>Choose a task</option>
+            <option v-for="task in tasks" :key="task.task_id" :value="task.task_id">{{ task.description }}</option>
+          </select>
+          <button class="primary-button" type="submit" :disabled="busy || !taskId">Attach task</button>
+        </form>
+      </details>
+      <template v-if="details.task_attached">
         <button v-if="older !== null" class="secondary-button" type="button" :disabled="busy" @click="loadOlder">
           Older messages
         </button>
@@ -378,7 +404,7 @@ onUnmounted(() => {
             <p v-else class="task-status">{{ turn.state === 'queued' ? 'Queued on your Mac' : turn.state === 'starting' ? 'Preparing worktree and sandbox' : turn.state === 'active' ? 'Working in the isolated task sandbox' : statusLabel(turn.state) }}</p>
           </li>
         </ol>
-        <section v-if="details.decision?.options" ref="decisionCard" class="session-decision" aria-labelledby="decision-heading">
+        <section v-if="!details.closed && details.decision?.options" ref="decisionCard" class="session-decision" aria-labelledby="decision-heading">
           <h3 id="decision-heading">
             {{ details.decision.kind === 'worktree_write' ? 'Permission required' : 'Decision required' }}
           </h3>
@@ -400,15 +426,33 @@ onUnmounted(() => {
           </div>
           <p>Without an answer, this turn ends after 15 minutes or when its time limit is reached.</p>
         </section>
-        <form v-if="details.can_send" class="new-task-form" @submit.prevent="send">
-          <label for="session-message">Message</label>
-          <textarea id="session-message" v-model="text" rows="4" maxlength="4000" required :disabled="busy"
-            @input="messageKey = undefined" />
-          <button class="primary-button" type="submit"
-            :disabled="busy || !text.trim() || turnPending">Send message</button>
-        </form>
-        <p v-else>This task is unavailable for new messages.</p>
       </template>
+      <form v-if="details.can_send" class="new-task-form" @submit.prevent="send">
+        <label for="session-message">Message</label>
+        <p v-if="!details.task_attached">Sending your first message starts Codex in a separate workspace for this session.</p>
+        <textarea id="session-message" v-model="text" rows="4" maxlength="4000" required :disabled="busy"
+          @input="messageKey = undefined" />
+        <button class="primary-button" type="submit"
+          :disabled="busy || !text.trim() || turnPending">Send message</button>
+      </form>
+      <p v-else-if="details.closed">Reopen this session to send another message.</p>
+      <p v-else>This task is unavailable for new messages.</p>
+      <div class="task-actions" role="group" aria-label="Manage session">
+        <template v-if="confirmDelete">
+          <p>Delete this session from Sessions and Inbox? The linked task, its files and run history will be kept.</p>
+          <button type="button" class="secondary-button" :disabled="busy || turnPending"
+            @click="changeLifecycle('delete')">Confirm delete</button>
+          <button type="button" class="secondary-button" :disabled="busy" @click="confirmDelete = false">Cancel</button>
+        </template>
+        <template v-else>
+          <button v-if="details.closed" type="button" class="secondary-button" :disabled="busy"
+            @click="changeLifecycle('reopen')">Reopen session</button>
+          <button v-else type="button" class="secondary-button" :disabled="busy || turnPending"
+            @click="changeLifecycle('close')">Close session</button>
+          <button type="button" class="secondary-button" :disabled="busy || turnPending"
+            @click="confirmDelete = true">Delete session</button>
+        </template>
+      </div>
     </template>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <button v-if="error && !details && !loading" class="secondary-button" type="button" @click="initialize">Try again</button>

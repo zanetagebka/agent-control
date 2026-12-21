@@ -96,6 +96,18 @@ class PostgresStoreTests(unittest.TestCase):
         sessions.mark_seen("session-a", "follow-up")
         self.assertEqual(sessions.list(["project-a"], attention_only=True), [])
 
+        sessions.set_lifecycle("session-a", "closed")
+        self.assertEqual(sessions.list(["project-a"], closed=True)[0]["session_id"], "session-a")
+        self.assertEqual(sessions.inbox_counts(["project-a"])["pending_count"], 0)
+        self.assertIsNone(sessions.attach("session-a", "project-a", "task-0001"))
+        sessions.set_lifecycle("session-a", "open")
+        self.assertEqual(sessions.get("session-a")["task_id"], "task-0001")
+        sessions.set_lifecycle("session-a", "deleted")
+        sessions.create("session-a", "project-a")
+        self.assertIsNone(sessions.get("session-a"))
+        self.assertIsNotNone(sessions.attach("session-b", "project-a", "task-0001"))
+        self.assertEqual(sessions.turns("project-a", "task-0001")[0]["run_id"], "follow-up")
+
     def test_settings_and_run_snapshots_persist_independently(self) -> None:
         from agent_control.postgres import PermissionsVersionMismatch, PostgresStore
 

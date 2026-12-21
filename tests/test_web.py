@@ -609,7 +609,10 @@ class WebReadApiTests(unittest.TestCase):
                 path = f"/api/v1/sessions/{sid}"
                 send = f"{path}/messages"
                 text = {"text": "Continue the analysis"}
-                self.assertEqual(client.post(send, headers=key, json=text).status_code, 409)
+                empty = client.get(path).json()
+                self.assertTrue(empty["can_send"])
+                self.assertFalse(empty["task_attached"])
+                enqueue.assert_not_called()
                 self.assertEqual(client.post(f"{path}/task", headers=origin, json={
                     "task_id": f"{other_id}:{task['id']}",
                 }).status_code, 404)
@@ -648,6 +651,47 @@ class WebReadApiTests(unittest.TestCase):
                 self.assertEqual(client.post(send, headers=key, json={"text": "Different"}).status_code, 409)
                 enqueue.assert_called_once()
 
+                # With no selected ticket, the first message creates one reusable workspace.
+                row["task_id"] = None
+                request.return_value = None
+                pending.return_value = False
+                enqueue.reset_mock()
+
+                def attach_workspace(session_id, project_id, task_id):
+                    row["task_id"] = task_id
+                    return row
+
+                store.attach.side_effect = attach_workspace
+                response = client.post(send, headers=key, json=text)
+                self.assertEqual(response.status_code, 202, response.text)
+                workspace_task = project.get(row["task_id"])
+                self.assertEqual(workspace_task["description"], text["text"])
+                self.assertIsNone(workspace_task["worktree"])
+                self.assertEqual(enqueue.call_args.kwargs["task_id"], workspace_task["id"])
+                request.return_value = {**response.json(), "instruction": text["text"]}
+                self.assertEqual(client.post(send, headers=key, json=text).json(), response.json())
+                enqueue.assert_called_once()
+                store.set_lifecycle.side_effect = lambda _sid, state: row.update(lifecycle=state)
+                pending.return_value = True
+                self.assertEqual(client.post(f"{path}/close").status_code, 403)
+                self.assertEqual(client.post(f"{path}/close", headers=origin).status_code, 409)
+                self.assertEqual(client.post(f"{path}/delete", headers=origin).status_code, 409)
+                store.set_lifecycle.assert_not_called()
+
+                pending.return_value = False
+                request.return_value = None
+                self.assertEqual(client.post(f"{path}/close", headers=origin).status_code, 204)
+                closed = client.get(path).json()
+                self.assertTrue(closed["closed"])
+                self.assertFalse(closed["can_send"])
+                self.assertEqual(client.post(send, headers=key, json=text).status_code, 409)
+                self.assertEqual(client.post(f"{path}/reopen", headers=origin).status_code, 204)
+                self.assertTrue(client.get(path).json()["can_send"])
+                self.assertEqual(client.post(f"{path}/delete", headers=origin).status_code, 204)
+                store.set_lifecycle.assert_called_with(sid, "deleted")
+                self.assertEqual(project.get(workspace_task["id"])["id"], workspace_task["id"])
+
+                row["lifecycle"] = "open"
                 store.turns.return_value = [{"reply": None, "run_id": "waiting", "state": "waiting_for_decision",
                                              "worktree_write": False}]
                 with (

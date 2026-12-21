@@ -64,6 +64,7 @@ select { width: 100%; min-height: 2.75rem; padding: .45rem .7rem; color: inherit
 .primary-button { background: var(--accent); color: #10261f; font-weight: 700; margin-top: .3rem; }
 .secondary-button, .quiet-button { background: transparent; color: var(--accent); }
 .secondary-button { justify-self: start; }
+.secondary-button[aria-pressed="true"] { border-color: var(--accent); }
 .connection-line { display: flex; align-items: center; gap: .55rem; color: #e3edf6; }
 .status-dot { flex: 0 0 .58rem; height: .58rem; border-radius: 50%; background: #a7b7c4; }
 .status-dot[data-connection="connected"] { background: var(--accent); }

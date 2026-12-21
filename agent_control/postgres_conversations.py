@@ -1,5 +1,8 @@
 """Store project sessions and read their turns from existing runs and events."""
 
+from contextlib import contextmanager
+from hashlib import sha256
+
 import psycopg
 from psycopg.rows import dict_row
 
@@ -39,7 +42,7 @@ _SESSION_ACTIVITY = """
         WHERE project_id = sessions.project_id AND task_id = sessions.task_id AND state IS NOT NULL
         ORDER BY created_at DESC, run_id DESC LIMIT 1
     ) AS latest ON true
-    WHERE sessions.project_id = ANY(%s)
+    WHERE sessions.project_id = ANY(%s) AND sessions.lifecycle = %s
 """
 
 
@@ -54,13 +57,22 @@ class PostgresConversationStore:
                 (session_id, project_id),
             )
 
+    @contextmanager
+    def lock_session(self, session_id: str):
+        """Serialize changes to a session across API processes."""
+        digest = sha256(f"agent-control:session-task:{session_id}".encode()).digest()
+        key = int.from_bytes(digest[:8], "big", signed=True)
+        with psycopg.connect(self.dsn) as connection:
+            connection.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (key,))
+            yield
+
     def get(self, session_id: str):
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             return connection.execute(
-                "SELECT * FROM project_sessions WHERE session_id = %s", (session_id,),
+                "SELECT * FROM project_sessions WHERE session_id = %s AND lifecycle <> 'deleted'", (session_id,),
             ).fetchone()
 
-    def list(self, project_ids: list[str], *, offset: int = 0, attention_only: bool = False):
+    def list(self, project_ids: list[str], *, offset: int = 0, attention_only: bool = False, closed: bool = False):
         with psycopg.connect(self.dsn, row_factory=dict_row) as connection:
             return connection.execute(
                 "WITH activity AS (" + _SESSION_ACTIVITY + """)
@@ -70,7 +82,7 @@ class PostgresConversationStore:
                          updated_at DESC, session_id DESC
                 LIMIT 51 OFFSET %s
                 """,
-                (project_ids, attention_only, attention_only, offset),
+                (project_ids, "closed" if closed else "open", attention_only, attention_only, offset),
             ).fetchall()
 
     def inbox_counts(self, project_ids: list[str]) -> dict[str, int]:
@@ -83,13 +95,27 @@ class PostgresConversationStore:
                            count(*) FILTER (WHERE inbox_reason = 'new_reply')
                     FROM activity
                     """,
-                    (project_ids,),
+                    (project_ids, "open"),
                 ).fetchone()
         return {
             "pending_count": action_required + unread_replies,
             "action_required_count": action_required,
             "unread_reply_count": unread_replies,
         }
+
+    def set_lifecycle(self, session_id: str, lifecycle: str) -> None:
+        with psycopg.connect(self.dsn) as connection:
+            connection.execute(
+                """
+                UPDATE project_sessions
+                SET lifecycle = %s,
+                    task_id = CASE WHEN %s = 'deleted' THEN NULL ELSE task_id END,
+                    preview_enabled = CASE WHEN %s = 'deleted' THEN false ELSE preview_enabled END,
+                    last_seen_run_id = CASE WHEN %s = 'deleted' THEN NULL ELSE last_seen_run_id END
+                WHERE session_id = %s AND lifecycle <> 'deleted'
+                """,
+                (lifecycle, lifecycle, lifecycle, lifecycle, session_id),
+            )
 
     def mark_seen(self, session_id: str, run_id: str) -> None:
         with psycopg.connect(self.dsn) as connection:
@@ -121,7 +147,8 @@ class PostgresConversationStore:
             return connection.execute(
                 """
                 UPDATE project_sessions SET task_id = %s
-                WHERE session_id = %s AND project_id = %s AND (task_id IS NULL OR task_id = %s)
+                WHERE session_id = %s AND project_id = %s AND lifecycle = 'open'
+                  AND (task_id IS NULL OR task_id = %s)
                 RETURNING *
                 """,
                 (task_id, session_id, project_id, task_id),

@@ -28,6 +28,7 @@ _MIGRATIONS = (
     (15, "0015_session_attention.sql"),
     (16, "0016_session_previews.sql"),
     (17, "0017_decision_kind.sql"),
+    (18, "0018_session_lifecycle.sql"),
 )
 
 
