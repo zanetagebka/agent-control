@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 
+import { useInboxCount } from './inbox-count'
 import { readApi } from './read-api'
 
 type Attention = {
@@ -27,6 +28,7 @@ type InboxPage = {
   unread_reply_count?: number
 }
 
+const inbox = useInboxCount()
 const actionCount = ref(0)
 const unreadCount = ref(0)
 const loading = ref(false)
@@ -43,7 +45,10 @@ async function load(offset = 0, background = false) {
     const result = await readApi<InboxPage>(`inbox?offset=${offset}`)
     sessions.value = offset ? [...sessions.value, ...result.sessions] : result.sessions
     nextOffset.value = result.next_offset
-    if (result.action_required_count !== undefined) actionCount.value = result.action_required_count
+    if (result.action_required_count !== undefined) {
+      actionCount.value = result.action_required_count
+      inbox.setCount(result.action_required_count)
+    }
     if (result.unread_reply_count !== undefined) unreadCount.value = result.unread_reply_count
   } catch (failure) {
     if (!background) error.value = failure instanceof Error ? failure.message : 'Could not load Inbox.'

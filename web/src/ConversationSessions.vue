@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
+import { useInboxCount } from './inbox-count'
 import { readApi, statusLabel } from './read-api'
 import MessageText from './MessageText.vue'
 import { request, useSession } from './session'
@@ -48,6 +49,7 @@ type Details = Conversation & {
 
 const props = defineProps<{ sessionId: string }>()
 const owner = useSession()
+const inbox = useInboxCount()
 const projects = ref<Project[]>([])
 const sessions = ref<Conversation[]>([])
 const tasks = ref<Task[]>([])
@@ -90,10 +92,24 @@ let timer: number | undefined
 let alive = true
 let syncVersion = 0
 let activeDetailsRequest = 0
-let createKey: string | undefined
-let messageKey: string | undefined
+let createAttempt: { projectId: string; key: string } | undefined
+let messageAttempt: { text: string; key: string } | undefined
 let seenRun: string | undefined
 let answerAttempt: { decisionId: string; optionId: string; key: string } | undefined
+
+class PostError extends Error {
+  status?: number
+
+  constructor(message: string, status?: number) {
+    super(message)
+    this.status = status
+  }
+}
+
+function isOutcomeUnknown(failure: unknown): boolean {
+  if (!(failure instanceof PostError) || failure.status === undefined) return true
+  return failure.status >= 500 || failure.status === 408 || failure.status === 429
+}
 
 function updateScrollPosition() {
   const page = document.scrollingElement
@@ -142,7 +158,7 @@ async function post(path: string, body?: unknown, key?: string) {
   }, 20_000)
   if (response.status === 401) void owner.synchronize()
   const result = await response.json().catch(() => undefined)
-  if (!response.ok) throw new Error(result?.error?.message ?? 'Could not save your request.')
+  if (!response.ok) throw new PostError(result?.error?.message ?? 'Could not save your request.', response.status)
   return result
 }
 
@@ -185,6 +201,7 @@ async function loadDetails(options: { force?: boolean } = {}) {
         await post(`${detailsPath()}/seen`, { run_id: latest.run_id })
         if (!alive || requestVersion !== syncVersion) return
         seenRun = latest.run_id
+        void inbox.refresh()
       } catch {
         // A failed receipt leaves the entry in Inbox.
       }
@@ -195,13 +212,19 @@ async function loadDetails(options: { force?: boolean } = {}) {
 }
 
 async function loadList(offset = 0, closed = showClosed.value) {
-  const result = await readApi<{ sessions: Conversation[]; next_offset: number | null }>(
-    `sessions?offset=${offset}&closed=${closed}`,
-  )
-  if (!alive) return
-  showClosed.value = closed
-  sessions.value = offset ? [...sessions.value, ...result.sessions] : result.sessions
-  page.value = result.next_offset
+  const viewLabel = closed ? 'closed sessions' : 'open sessions'
+  try {
+    const result = await readApi<{ sessions: Conversation[]; next_offset: number | null }>(
+      `sessions?offset=${offset}&closed=${closed}`,
+    )
+    if (!alive) return
+    showClosed.value = closed
+    sessions.value = offset ? [...sessions.value, ...result.sessions] : result.sessions
+    page.value = result.next_offset
+  } catch (failure) {
+    const reason = failure instanceof Error ? failure.message : 'Try again.'
+    throw new Error(`Could not load ${viewLabel}. ${reason}`)
+  }
 }
 
 function changeLifecycle(change: 'close' | 'reopen' | 'delete') {
@@ -230,10 +253,19 @@ async function action(work: () => Promise<void>) {
 
 function create() {
   return action(async () => {
-    if (!projectId.value) return
-    createKey ??= crypto.randomUUID()
-    const created = await post(`projects/${encodeURIComponent(projectId.value)}/sessions`, undefined, createKey)
-    if (alive) window.location.hash = sessionHref(created.session_id)
+    const selectedProject = projectId.value
+    if (!selectedProject) return
+    if (createAttempt?.projectId !== selectedProject) {
+      createAttempt = { projectId: selectedProject, key: crypto.randomUUID() }
+    }
+    try {
+      const created = await post(`projects/${encodeURIComponent(selectedProject)}/sessions`, undefined, createAttempt.key)
+      createAttempt = undefined
+      if (alive) window.location.hash = sessionHref(created.session_id)
+    } catch (failure) {
+      if (!isOutcomeUnknown(failure)) createAttempt = undefined
+      throw failure
+    }
   })
 }
 
@@ -251,8 +283,17 @@ function send() {
   return action(async () => {
     const message = text.value.trim()
     if (!message) return
-    messageKey ??= crypto.randomUUID()
-    const accepted = await post(`${detailsPath()}/messages`, { text: message }, messageKey)
+    if (messageAttempt?.text !== message) {
+      messageAttempt = { text: message, key: crypto.randomUUID() }
+    }
+    let accepted: { run_id: string; state: string }
+    try {
+      accepted = await post(`${detailsPath()}/messages`, { text: message }, messageAttempt.key)
+      messageAttempt = undefined
+    } catch (failure) {
+      if (!isOutcomeUnknown(failure)) messageAttempt = undefined
+      throw failure
+    }
     if (!alive) return
     syncVersion++
     followingLatest.value = true
@@ -268,7 +309,6 @@ function send() {
       details.value = { ...details.value, task_attached: true, state: accepted.state }
     }
     text.value = ''
-    messageKey = undefined
     await loadDetails({ force: true })
   })
 }
@@ -280,10 +320,16 @@ function answerDecision(optionId: string) {
     if (answerAttempt?.decisionId !== decision.decision_id || answerAttempt.optionId !== optionId) {
       answerAttempt = { decisionId: decision.decision_id, optionId, key: crypto.randomUUID() }
     }
-    await post(`${detailsPath()}/decisions/${encodeURIComponent(decision.decision_id)}/answer`, {
-      run_id: decision.run_id,
-      option_id: optionId,
-    }, answerAttempt.key)
+    try {
+      await post(`${detailsPath()}/decisions/${encodeURIComponent(decision.decision_id)}/answer`, {
+        run_id: decision.run_id,
+        option_id: optionId,
+      }, answerAttempt.key)
+      answerAttempt = undefined
+    } catch (failure) {
+      if (!isOutcomeUnknown(failure)) answerAttempt = undefined
+      throw failure
+    }
     if (!alive) return
     syncVersion++
     if (details.value?.decision?.decision_id === decision.decision_id) {
@@ -379,7 +425,7 @@ onUnmounted(() => {
       <form class="new-task-form" @submit.prevent="create">
         <h2>New session</h2>
         <label for="session-project">Project</label>
-        <select id="session-project" v-model="projectId" required :disabled="busy" @change="createKey = undefined">
+        <select id="session-project" v-model="projectId" required :disabled="busy">
           <option value="" disabled>Choose a project</option>
           <option v-for="project in projects" :key="project.project_id" :value="project.project_id">{{ project.name }}</option>
         </select>
@@ -478,8 +524,7 @@ onUnmounted(() => {
       <form v-if="details.can_send" class="new-task-form" @submit.prevent="send">
         <label for="session-message">Message</label>
         <p v-if="!details.task_attached">Sending your first message starts Codex in a separate workspace for this session.</p>
-        <textarea id="session-message" v-model="text" rows="4" maxlength="4000" required :disabled="busy"
-          @input="messageKey = undefined" />
+        <textarea id="session-message" v-model="text" rows="4" maxlength="4000" required :disabled="busy" />
         <button class="primary-button" type="submit"
           :disabled="busy || !text.trim() || turnPending">Send message</button>
       </form>

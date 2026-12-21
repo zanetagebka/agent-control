@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import AddProjectView from './AddProjectView.vue'
 import AgentsView from './AgentsView.vue'
 import ConversationSessions from './ConversationSessions.vue'
+import { useInboxCount } from './inbox-count'
 import InboxView from './InboxView.vue'
 import ProjectsView from './ProjectsView.vue'
-import { request, useSession } from './session'
+import { useSession } from './session'
 
 const screens = {
   home: 'Home',
@@ -18,11 +19,12 @@ const screens = {
 type Screen = keyof typeof screens
 
 const session = useSession()
+const inbox = useInboxCount()
 const screen = ref<Screen>('home')
 const projectId = ref('')
 const taskId = ref('')
 const conversationId = ref('')
-const inboxCount = ref(0)
+let countTimer: number | undefined
 const addingProject = computed(() => screen.value === 'projects' && projectId.value === 'add' && !taskId.value)
 const pageTitle = computed(() => {
   if (addingProject.value) return 'Add project'
@@ -70,26 +72,22 @@ async function navigate() {
 function onVisible() {
   if (document.visibilityState === 'visible') {
     void session.synchronize()
-    void updateInboxCount()
+    void inbox.refresh()
   }
 }
 
-async function updateInboxCount() {
-  if (!session.authenticated) {
-    inboxCount.value = 0
-    return
-  }
-  try {
-    const response = await request('inbox/count')
-    if (response.status === 401) {
-      inboxCount.value = 0
-      return
-    }
-    if (response.ok) inboxCount.value = (await response.json()).action_required_count
-  } catch {
-    // Keep the last count while the Mac is unreachable.
-  }
+function refreshInboxCount() {
+  void inbox.refresh()
 }
+
+watch(
+  () => session.authenticated,
+  (authenticated) => {
+    if (authenticated) void inbox.refresh()
+    else inbox.reset()
+  },
+  { immediate: true },
+)
 
 async function login() {
   await session.changeSession('POST', password.value, remember.value)
@@ -104,19 +102,18 @@ async function login() {
 onMounted(() => {
   updateScreen()
   void session.synchronize()
-  void updateInboxCount()
-  const countTimer = window.setInterval(updateInboxCount, 10000)
+  countTimer = window.setInterval(refreshInboxCount, 10000)
   window.addEventListener('hashchange', navigate)
   window.addEventListener('online', session.synchronize)
   window.addEventListener('offline', session.markOffline)
   document.addEventListener('visibilitychange', onVisible)
-  window.addEventListener('hashchange', updateInboxCount)
-  onUnmounted(() => window.clearInterval(countTimer))
+  window.addEventListener('hashchange', refreshInboxCount)
 })
 
 onUnmounted(() => {
+  window.clearInterval(countTimer)
   window.removeEventListener('hashchange', navigate)
-  window.removeEventListener('hashchange', updateInboxCount)
+  window.removeEventListener('hashchange', refreshInboxCount)
   window.removeEventListener('online', session.synchronize)
   window.removeEventListener('offline', session.markOffline)
   document.removeEventListener('visibilitychange', onVisible)
@@ -150,8 +147,8 @@ onUnmounted(() => {
         :aria-current="screen === name ? 'page' : undefined"
       >
         {{ name === 'agents' ? 'Agents' : label }}
-        <span v-if="name === 'inbox' && inboxCount" class="navigation-count"
-          :aria-label="`${inboxCount} sessions need action`">{{ inboxCount > 99 ? '99+' : inboxCount }}</span>
+        <span v-if="name === 'inbox' && inbox.count" class="navigation-count"
+          :aria-label="`${inbox.count} sessions need action`">{{ inbox.count > 99 ? '99+' : inbox.count }}</span>
       </a>
     </nav>
 
