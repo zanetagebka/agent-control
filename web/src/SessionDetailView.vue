@@ -272,7 +272,7 @@ onUnmounted(() => { alive = false })
       />
       <details v-if="!details.closed && !details.task_attached && tasks.length">
         <summary>Attach an existing task</summary>
-        <form class="new-task-form" @submit.prevent="attach">
+        <form class="stack-form" @submit.prevent="attach">
           <label for="session-task">Task</label>
           <select id="session-task" v-model="taskId" required :disabled="busy">
             <option value="" disabled>Choose a task</option>

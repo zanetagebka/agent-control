@@ -67,7 +67,7 @@ async function submit() {
 </script>
 
 <template>
-  <form class="new-task-form" @submit.prevent="submit">
+  <form class="stack-form" @submit.prevent="submit">
     <h3>New task</h3>
     <label for="new-task-description">Description</label>
     <textarea

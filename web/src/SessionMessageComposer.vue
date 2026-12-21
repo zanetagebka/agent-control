@@ -15,7 +15,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <form v-if="canSend" class="new-task-form" @submit.prevent="emit('send')">
+  <form v-if="canSend" class="stack-form" @submit.prevent="emit('send')">
     <label for="session-message">Message</label>
     <p v-if="!taskAttached">Sending your first message starts Codex in a separate workspace for this session.</p>
     <textarea

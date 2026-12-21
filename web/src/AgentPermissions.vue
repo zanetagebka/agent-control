@@ -3,16 +3,33 @@ import { computed, ref } from 'vue'
 
 import type { AgentSettings, PermissionName } from './agent-permissions'
 import { ApiError, isWriteOutcomeUnknown, readApi, writeApi } from './read-api'
+import { useSession } from './session'
+
+type PermissionDraft = Record<PermissionName, boolean>
+type PendingChange = {
+  key: string
+  version: number
+  changes: Partial<PermissionDraft>
+}
 
 const props = defineProps<{ agent: AgentSettings }>()
+const session = useSession()
+const editablePermissions: readonly PermissionName[] = ['worktree_write']
+
+function buildDraft(source: AgentSettings): PermissionDraft {
+  return {
+    worktree_write: source.permissions.worktree_write.enabled,
+    unrestricted_network: source.permissions.unrestricted_network.enabled,
+  }
+}
+
 const settings = ref(props.agent)
-const savedWrite = computed(() => settings.value.permissions.worktree_write.enabled)
-const allowWrite = ref(savedWrite.value)
+const draft = ref<PermissionDraft>(buildDraft(props.agent))
 const saving = ref(false)
 const needsRefresh = ref(false)
 const error = ref('')
 const notice = ref('')
-let pending: { key: string; version: number; allowWrite: boolean } | undefined
+let pending: PendingChange | undefined
 const retry = ref(false)
 const path = `agents/${encodeURIComponent(props.agent.agent_id)}/permissions`
 
@@ -29,12 +46,30 @@ const permissions: { name: PermissionName; label: string; description: string }[
   },
 ]
 
+function isEditable(name: PermissionName): boolean {
+  return editablePermissions.includes(name) && settings.value.permissions[name].available
+}
+
+const hasEditablePermission = computed(() => editablePermissions.some((name) => isEditable(name)))
+
+const dirtyChanges = computed<Partial<PermissionDraft>>(() => {
+  const changes: Partial<PermissionDraft> = {}
+  for (const name of editablePermissions) {
+    if (isEditable(name) && draft.value[name] !== settings.value.permissions[name].enabled) {
+      changes[name] = draft.value[name]
+    }
+  }
+  return changes
+})
+
+const hasChanges = computed(() => Object.keys(dirtyChanges.value).length > 0)
+
 async function refresh() {
   saving.value = true
   error.value = ''
   try {
     settings.value = await readApi<AgentSettings>(path)
-    allowWrite.value = savedWrite.value
+    draft.value = buildDraft(settings.value)
     needsRefresh.value = false
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : 'Could not load permissions.'
@@ -44,11 +79,11 @@ async function refresh() {
 }
 
 async function save() {
-  if (saving.value || needsRefresh.value || (!retry.value && allowWrite.value === savedWrite.value)) return
-  const change = pending ?? {
+  if (saving.value || needsRefresh.value || (!retry.value && !hasChanges.value)) return
+  const change: PendingChange = pending ?? {
     key: crypto.randomUUID(),
     version: settings.value.permissions_version,
-    allowWrite: allowWrite.value,
+    changes: { ...dirtyChanges.value },
   }
   pending = change
   saving.value = true
@@ -58,21 +93,23 @@ async function save() {
     const result = await writeApi<{ permissions_version?: unknown }>(path, {
       method: 'PATCH',
       idempotencyKey: change.key,
-      body: { expected_version: change.version, changes: { worktree_write: change.allowWrite } },
+      body: { expected_version: change.version, changes: change.changes },
       timeout: 6000,
       fallbackError: 'Could not save this permission.',
     })
     if (typeof result?.permissions_version !== 'number') {
       throw new ApiError('Save outcome unknown', { status: 500 })
     }
+    const updatedPermissions = { ...settings.value.permissions }
+    for (const [name, enabled] of Object.entries(change.changes) as [PermissionName, boolean][]) {
+      updatedPermissions[name] = { ...updatedPermissions[name], enabled }
+    }
     settings.value = {
       ...settings.value,
       permissions_version: result.permissions_version,
-      permissions: {
-        ...settings.value.permissions,
-        worktree_write: { ...settings.value.permissions.worktree_write, enabled: change.allowWrite },
-      },
+      permissions: updatedPermissions,
     }
+    draft.value = buildDraft(settings.value)
     notice.value = 'Saved for new runs.'
     pending = undefined
     retry.value = false
@@ -89,6 +126,7 @@ async function save() {
       pending = undefined
       retry.value = false
       error.value = 'Your session expired. Sign in again.'
+      void session.synchronize()
     } else {
       pending = undefined
       retry.value = false
@@ -113,23 +151,23 @@ async function save() {
           <small v-else>Default {{ settings.permissions[permission.name].default ? 'on' : 'off' }}</small>
         </span>
         <input
-          v-if="permission.name === 'worktree_write'"
-          v-model="allowWrite"
+          v-if="isEditable(permission.name)"
+          v-model="draft[permission.name]"
           type="checkbox"
           role="switch"
-          :disabled="!settings.permissions.worktree_write.available || saving || needsRefresh || retry"
+          :disabled="saving || needsRefresh || retry"
           @change="notice = ''"
         >
-        <input v-else type="checkbox" role="switch" disabled>
+        <input v-else type="checkbox" role="switch" :checked="draft[permission.name]" disabled>
       </label>
       <button v-if="needsRefresh" class="secondary-button" type="button" :disabled="saving" @click="refresh">
         Reload permissions
       </button>
       <button
-        v-else-if="settings.permissions.worktree_write.available"
+        v-else-if="hasEditablePermission"
         class="secondary-button"
         type="submit"
-        :disabled="saving || (!retry && allowWrite === savedWrite)"
+        :disabled="saving || (!retry && !hasChanges)"
       >{{ saving ? 'Saving…' : retry ? 'Retry save' : 'Save permissions' }}</button>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="notice" role="status">{{ notice }}</p>

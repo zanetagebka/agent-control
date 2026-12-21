@@ -89,7 +89,7 @@ onUnmounted(() => { alive = false })
   <section class="panel" :aria-busy="loading || busy">
     <p v-if="loading" role="status">Loading…</p>
     <template v-else>
-      <form class="new-task-form" @submit.prevent="create">
+      <form class="stack-form" @submit.prevent="create">
         <h2>New session</h2>
         <label for="session-project">Project</label>
         <select id="session-project" v-model="projectId" required :disabled="busy">
