@@ -13,11 +13,16 @@ const loadedRegistry = ref(false)
 const loading = ref(false)
 const error = ref('')
 const refresh = ref(0)
+const taskStatus = ref('')
 let lastRefresh = 0
 
 const selectedProject = computed(
   () => projects.value.find((entry) => entry.project_id === props.projectId) ?? null,
 )
+
+watch(() => props.projectId, () => {
+  taskStatus.value = ''
+})
 
 watch(
   () => [props.projectId, refresh.value] as const,
@@ -70,6 +75,8 @@ watch(
       v-else
       :key="selectedProject.project_id"
       :project="selectedProject"
+      :status="taskStatus"
+      @update:status="taskStatus = $event"
     />
   </template>
   <template v-else>

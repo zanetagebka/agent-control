@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 import { useInboxCount } from './inbox-count'
 import LifecycleActions from './LifecycleActions.vue'
-import { isWriteOutcomeUnknown, readApi, writeApi } from './read-api'
+import { ApiError, isWriteOutcomeUnknown, readApi, writeApi } from './read-api'
 import SessionDecisionCard from './SessionDecisionCard.vue'
 import SessionMessageComposer from './SessionMessageComposer.vue'
 import SessionProgressBanner from './SessionProgressBanner.vue'
@@ -131,11 +131,18 @@ function send() {
     }
     let accepted: { run_id: string; state: string }
     try {
-      accepted = await post<{ run_id: string; state: string }>(
+      const result = await post<{ run_id?: unknown; state?: unknown }>(
         `${detailsPath()}/messages`,
         { text: message },
         messageAttempt.key,
       )
+      if (
+        typeof result?.run_id !== 'string' || !result.run_id
+        || typeof result.state !== 'string' || !result.state
+      ) {
+        throw new ApiError('Could not confirm that your message was sent. Retry to resume the same request.')
+      }
+      accepted = { run_id: result.run_id, state: result.state }
       messageAttempt = undefined
     } catch (failure) {
       if (!isWriteOutcomeUnknown(failure)) messageAttempt = undefined

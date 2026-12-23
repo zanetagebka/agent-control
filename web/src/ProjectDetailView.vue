@@ -6,9 +6,9 @@ import NewTaskForm from './NewTaskForm.vue'
 import { type Project, type ProjectTask, TASK_STATUSES, taskLink } from './project-types'
 import { readApi, statusLabel } from './read-api'
 
-const props = defineProps<{ project: Project }>()
+const props = defineProps<{ project: Project; status: string }>()
+const emit = defineEmits<{ 'update:status': [status: string] }>()
 const tasks = ref<ProjectTask[]>([])
-const status = ref('')
 const loading = ref(false)
 const error = ref('')
 const creating = ref(false)
@@ -20,7 +20,7 @@ function showCreated(taskId: string) {
 }
 
 watch(
-  () => [props.project.project_id, status.value, refresh.value] as const,
+  () => [props.project.project_id, props.status, refresh.value] as const,
   async ([projectId, taskStatus], _previous, onCleanup) => {
     let active = true
     onCleanup(() => { active = false })
@@ -41,6 +41,10 @@ watch(
   },
   { immediate: true },
 )
+
+function updateStatus(event: Event) {
+  emit('update:status', (event.currentTarget as HTMLSelectElement).value)
+}
 </script>
 
 <template>
@@ -50,7 +54,7 @@ watch(
     <NewTaskForm v-if="creating" :project-id="project.project_id" @cancel="creating = false" @created="showCreated" />
     <button v-else class="primary-button" type="button" @click="creating = true">New task</button>
     <label for="task-status">Task status</label>
-    <select id="task-status" v-model="status">
+    <select id="task-status" :value="status" @change="updateStatus">
       <option value="">All statuses</option>
       <option v-for="value in TASK_STATUSES" :key="value" :value="value">{{ statusLabel(value) }}</option>
     </select>

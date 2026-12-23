@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 
-import { isWriteOutcomeUnknown, readApi, statusLabel, writeApi } from './read-api'
+import { ApiError, isWriteOutcomeUnknown, readApi, statusLabel, writeApi } from './read-api'
 import { type Conversation, type SessionProject, sessionHref } from './session-types'
 
 const projects = ref<SessionProject[]>([])
@@ -52,7 +52,7 @@ function create() {
       createAttempt = { projectId: selectedProject, key: crypto.randomUUID() }
     }
     try {
-      const created = await writeApi<{ session_id?: string }>(
+      const created = await writeApi<{ session_id?: unknown }>(
         `projects/${encodeURIComponent(selectedProject)}/sessions`,
         {
           method: 'POST',
@@ -61,8 +61,11 @@ function create() {
           fallbackError: 'Could not save your request.',
         },
       )
+      if (typeof created?.session_id !== 'string' || !created.session_id) {
+        throw new ApiError('Could not confirm session creation. Retry to resume the same request.')
+      }
       createAttempt = undefined
-      if (alive && created?.session_id) window.location.hash = sessionHref(created.session_id)
+      if (alive) window.location.hash = sessionHref(created.session_id)
     } catch (failure) {
       if (!isWriteOutcomeUnknown(failure)) createAttempt = undefined
       throw failure

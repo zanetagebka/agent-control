@@ -68,6 +68,7 @@ watch(
 onMounted(() => {
   window.addEventListener('scroll', updateScrollPosition, { passive: true })
   window.addEventListener('resize', updateScrollPosition)
+  jumpToLatest()
 })
 
 onUnmounted(() => {

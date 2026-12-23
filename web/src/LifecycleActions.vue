@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   entityLabel: string
   closed: boolean
   busy: boolean
@@ -11,7 +11,11 @@ const props = defineProps<{
   deleteWarning: string
   ariaLabel?: string
   resetKey?: string | number
-}>()
+}>(), {
+  canClose: true,
+  canReopen: true,
+  canDelete: true,
+})
 
 const emit = defineEmits<{
   close: []

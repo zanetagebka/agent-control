@@ -58,6 +58,8 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Fixed
 
+- **2026-12-23** Restored reopening of closed tasks and sessions, initial chat scrolling, and the task status filter when returning from task details.
+- **2026-12-23** Preserved retry keys when session creation or message delivery returned an unreadable confirmation.
 - **2026-12-21** Coordinated session polling, pagination continuity, optimistic turns, and retry idempotency keys in the PWA.
 - **2026-12-21** Prevented background Codex connection polling from blocking Connect or Cancel actions and aborted in-flight reads on unmount.
 - **2026-12-21** Synchronized the Inbox navigation badge on sign-in, sign-out, and read receipts, and fixed timer cleanup on unmount.
