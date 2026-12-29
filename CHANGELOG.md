@@ -6,8 +6,11 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-29
+
 ### Added
 
+- **2026-12-29** Added GitHub Actions checks for the PWA build, web API, and integration tests backed by a disposable PostgreSQL database.
 - **2026-12-21** Added immutable task review snapshots to the CLI and the authenticated read API, including new files, offline check results, and staleness.
 - **2026-12-21** Added closing, reopening, and deleting project sessions from the phone.
 - **2026-12-21** Added worktree write requests in Codex sessions, with an explicit restart after permission changes.
@@ -52,6 +55,7 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Fixed
 
+- **2026-12-29** Fixed importing the PostgreSQL conversation store on Python 3.11–3.13.
 - **2026-12-23** Restored reopening of closed tasks and sessions, initial chat scrolling, and the task status filter when returning from task details.
 - **2026-12-23** Preserved retry keys when session creation or message delivery returned an unreadable confirmation.
 - **2026-12-21** Coordinated session polling, pagination continuity, optimistic turns, and retry idempotency keys in the PWA.
