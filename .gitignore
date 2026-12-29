@@ -12,3 +12,4 @@ htmlcov/
 *.egg-info/
 /web/node_modules/
 /web/dist/
+/docs/t05a-tailscale.md
