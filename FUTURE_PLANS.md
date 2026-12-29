@@ -28,6 +28,12 @@ Let the owner register approved MCP servers and choose which tools and resources
 
 Capture MCP permissions when each run is queued and enforce them when the agent calls a tool or reads a resource. Scope requests to the assigned project and use narrowly scoped credentials managed on the host. Require an explicit network grant for a remote MCP server. Verify that two agents with different profiles see only their granted capabilities and that a call outside the approved project is denied.
 
+## GitHub access for each project
+
+To connect a project to GitHub, the owner creates a dedicated GitHub App and installs it only on the repository registered for that project. Grant only the permissions needed for the enabled operations. Start with read access and require the owner to enable each write operation separately.
+
+Keep the app's credentials on the host. Agent Control authorizes every GitHub operation against the project's repository and the agent's saved permissions. The agent sandbox receives only the explicitly enabled operations for its project.
+
 ## Configurable agent workflows
 
 Let the owner define a workflow when starting a task from an agent's screen. For example, the owner can ask the selected agent to implement a task and choose a second agent to review the result. Show the stages and the assigned agents before the run starts.

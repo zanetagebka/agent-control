@@ -9,15 +9,11 @@ Unreleased entries show when the change was recorded. Released versions use the 
 ### Added
 
 - **2026-12-21** Added immutable task review snapshots to the CLI and the authenticated read API, including new files, offline check results, and staleness.
-
-- **2026-12-21** Added closing, reopening and deleting project sessions from the phone.
-
+- **2026-12-21** Added closing, reopening, and deleting project sessions from the phone.
 - **2026-12-21** Added worktree write requests in Codex sessions, with an explicit restart after permission changes.
-
 - **2026-12-21** Added project conversations that start without selecting an existing task.
-
 - **2026-12-21** Added an opt-in pilot for answering a Codex choice from its session on the phone.
-
+- **2026-12-18** Added a session action to start a task's read-only static preview and open it through a separately configured private HTTPS origin.
 - **2026-12-18** Added a pending session count to the Inbox tab and clear attention indicators for each waiting thread.
 - **2026-12-18** Added Inbox links for unread session replies and turns that failed or have an unknown outcome.
 - **2026-12-18** Added project sessions with task attachment, saved conversations, and follow-up messages in the same task worktree.
@@ -42,18 +38,16 @@ Unreleased entries show when the change was recorded. Released versions use the 
 - **2026-12-17** Added a repository guide for agents and a `VERSION` file used by Python package builds.
 - **2026-11-30** Added phone-oriented task discovery, switching, cleanup, and agent selection.
 - **2026-11-30** Added guarded rebasing and automatic worktree and Docker cleanup after merge or discard.
+- **2026-11-30** Added isolated Codex proxy startup checks and workspace-write execution.
 
 ### Changed
 
 - **2026-12-21** Kept chat scroll position during refreshes and added a jump to the latest message.
-
 - **2026-12-21** Separated unread replies from sessions that need action in Inbox and limited the navigation badge to items that need action.
-
-- **2026-12-18** Session details show when a turn is queued, creating a task worktree, preparing its sandbox, running, or finished.
-- **2026-12-18** Render safe HTTP links in agent replies as clickable links and label sandbox-only paths as unavailable from the phone.
-- **2026-12-18** Add a session action to start a task's read-only static preview and open it through a separately configured private HTTPS origin.
-- **2026-12-18** Saving a task in Projects now keeps it in the backlog until an explicit start.
-- **2026-12-18** The web process requires `ENV_WORKING_FOLDER` to define the directory available to the project picker.
+- **2026-12-18** Clarified session turn progress across queued, worktree creation, sandbox preparation, running, and finished states.
+- **2026-12-18** Rendered safe HTTP links in agent replies as clickable links and labeled sandbox-only paths as unavailable from the phone.
+- **2026-12-18** Kept newly saved tasks in Projects in the backlog until an explicit start.
+- **2026-12-18** Required `ENV_WORKING_FOLDER` in the web process to define the directory available to the project picker.
 - **2026-12-17** Standardized application text and agent instructions in English.
 
 ### Fixed
@@ -64,8 +58,7 @@ Unreleased entries show when the change was recorded. Released versions use the 
 - **2026-12-21** Prevented background Codex connection polling from blocking Connect or Cancel actions and aborted in-flight reads on unmount.
 - **2026-12-21** Synchronized the Inbox navigation badge on sign-in, sign-out, and read receipts, and fixed timer cleanup on unmount.
 - **2026-12-21** Hardened Projects task-start error handling, avoided redundant project registry fetches, and made task SSE parsing resilient to malformed frames and large cursors.
-- **2026-12-21** Require all configured offline checks for the current review, keep review versions stable across Git diff settings, and merge the verified Git tree.
-
+- **2026-12-21** Required all configured offline checks for the current review, kept review versions stable across Git diff settings, and merged the verified Git tree.
 - **2026-12-18** Fixed repeated Git path errors when Codex starts in a managed worktree sandbox.
 - **2026-12-18** Named task branches from their descriptions and preserved existing branches on name collisions.
 - **2026-12-18** Allowed closing a task while Codex waits for device sign-in and reduced duplicate run-status polling.
@@ -73,6 +66,6 @@ Unreleased entries show when the change was recorded. Released versions use the 
 
 ### Security
 
-- **2026-12-21** Keep Git metadata and repository history out of offline review containers.
+- **2026-12-21** Kept Git metadata and repository history out of offline review containers.
 - **2026-12-17** Scoped Codex run storage and network resources and enforced read-only worktree access through Docker mounts.
 - **2026-12-17** Documented model locality and outbound network controls for sensitive repositories.

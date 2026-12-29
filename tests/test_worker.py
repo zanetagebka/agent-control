@@ -1,6 +1,7 @@
 import subprocess
 import signal
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, Mock, call, patch
@@ -86,6 +87,7 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(command[command.index("--codex-home") + 1], str(home))
         self.store.set_claimed_run_state.assert_called_with("run-one", "worker-a", "finished")
 
+    @unittest.skipUnless(find_spec("psycopg"), "Requires the optional PostgreSQL driver")
     @patch("agent_control.postgres_conversations.PostgresConversationStore.context")
     @patch("agent_control.worker._run_command", return_value=0)
     def test_follow_up_reuses_worktree_with_previous_reply_and_new_permissions(self, execute, context):

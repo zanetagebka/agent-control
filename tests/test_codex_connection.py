@@ -1,11 +1,11 @@
 import asyncio
+from importlib.util import find_spec
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from agent_control.codex_credentials import AUTH_FILE, CodexCredentials
-from agent_control.web_codex_login import CodexDeviceLogin
 
 
 def write_auth(home: Path, refresh: str, account: str = "test-account"):
@@ -54,8 +54,11 @@ class CodexCredentialsTests(unittest.TestCase):
                 self.assertIn("original", (credentials.root / AUTH_FILE).read_text())
 
 
+@unittest.skipUnless(find_spec("fastapi") and find_spec("pydantic"), "Requires the optional web dependencies")
 class CodexDeviceLoginTests(unittest.IsolatedAsyncioTestCase):
     async def test_only_the_owner_session_receives_the_challenge(self):
+        from agent_control.web_codex_login import CodexDeviceLogin
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             fake = root / "codex-fixture"
