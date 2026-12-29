@@ -2,14 +2,22 @@
 
 ## Project context
 
-Agent Control lets the owner supervise coding agents on a Mac from a phone. Refer to [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for repository-wide guidance. Consult the owner's private plan and API notes when available in the local workspace.
+Agent Control lets the owner supervise coding agents on a Mac from a phone. Start with the task description and follow the links for the area you are changing.
+
+- [How Agent Control works](README.md#how-it-works) covers the task lifecycle and isolation model. [Command reference](README.md#command-reference) covers the CLI contract.
+- [Phone app](README.md#phone-app) describes the PWA flows. [Web security rules](README.md#web-security-rules) document the API and sandbox boundaries.
+- [Docker runner guide](docker/README.md) covers sandbox and preview runs. [Phone app setup](README.md#set-up-the-phone-app) covers private phone access through Tailscale.
+- [Contributing](CONTRIBUTING.md) covers development setup. [Security policy](SECURITY.md) covers reporting security issues. Consult the owner's plan and API notes if they are available in the private workspace.
 
 ## Where to make changes
 
-- `agent_control/` contains the CLI, project registry, Git controller, and FastAPI backend. Keep the CLI usable with the Python standard library.
+- Start with [`agent_control/cli.py`](agent_control/cli.py) for CLI changes, [`agent_control/controller.py`](agent_control/controller.py) for worktree and merge behaviour, and [`agent_control/review.py`](agent_control/review.py) for review snapshots. Keep the CLI usable with the Python standard library.
+- [`agent_control/web.py`](agent_control/web.py) assembles the FastAPI app. The `agent_control/web_*.py` modules define HTTP routes and supporting services. [`agent_control/worker.py`](agent_control/worker.py) handles managed runs.
 - `agent_control/postgres*.py` contains persistence for agents, runs, events, and decisions. Put schema changes in new numbered SQL files under `agent_control/migrations/` and register them in the migrator. Preserve previously applied migrations.
-- `docker/` contains the sandbox and preview runners and their verification scripts. `web/` contains the Vue PWA.
+- [`docker/`](docker/) contains the sandbox and preview runners and their verification scripts. [`web/src/`](web/src/) contains the Vue PWA. Start at [`web/src/App.vue`](web/src/App.vue) for app navigation and [`web/src/read-api.ts`](web/src/read-api.ts) for shared API calls.
 - Keep code grouped by responsibility. Update affected documentation when behaviour or verification changes. Keep the owner's plan and draft notes in the private workspace.
+
+Keep project-wide instructions in this file and link to detailed documentation in the repository. When adding a reusable project-specific skill, put its instructions in `.agents/skills/<skill-name>/SKILL.md` and keep any supporting files it needs within the project.
 
 ## Product and security boundaries
 
