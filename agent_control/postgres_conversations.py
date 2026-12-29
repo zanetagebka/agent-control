@@ -1,5 +1,7 @@
 """Store project sessions and read their turns from existing runs and events."""
 
+from __future__ import annotations
+
 from contextlib import contextmanager
 from hashlib import sha256
 
